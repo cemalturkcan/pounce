@@ -339,6 +339,10 @@ function answerBeforeUnload(tab: Tab, dialog: Dialog) {
     void dialog.accept().catch(() => undefined);
     return;
   }
+  if (!tab.unload && tab.owner === UNCLAIMED_OWNER) {
+    holdDialog(tab, dialog);
+    return;
+  }
   const onBlocked = tab.unload?.onBlocked;
   if (onBlocked) onBlocked();
   else pushEvent(tab, LEAVE_CANCELLED);

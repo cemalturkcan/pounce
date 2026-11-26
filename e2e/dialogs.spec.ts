@@ -472,6 +472,22 @@ describe("dialogs wait for the agent", () => {
     await page.close();
   });
 
+  test("a user tab the user closes with unsaved changes leaves the leave dialog to the user", async () => {
+    const context = await mcp.deps.manager.ensureContext();
+    const page = await context.newPage();
+    await page.goto(`${fixture().url}/unsaved`);
+    await page.click("#draft");
+    const tab = mcp.deps.manager.tabOf(page);
+    await page.close({ runBeforeUnload: true });
+    const deadline = Date.now() + 5000;
+    const held = await repeatUntil(async () => tab?.dialog, {
+      delayMs: () => 50,
+      giveUp: () => Date.now() >= deadline,
+    });
+    await held?.dialog.accept();
+    expect(held?.type).toBe("beforeunload");
+  });
+
   test("save_pages saves a page that opens an alert while loading", async () => {
     const index = await ok("save_pages", { urls: [`${fixture().url}/dialogs/on-load`] });
     expect(index).toMatch(/Collected 1 of 1 pages/);
