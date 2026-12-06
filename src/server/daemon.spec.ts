@@ -120,6 +120,42 @@ afterAll(async () => {
   await rm(workDir, { recursive: true, force: true });
 });
 
+async function openMcpSession() {
+  const response = await fetch(daemon.endpoint, {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-11-25",
+        capabilities: {},
+        clientInfo: { name: "spec", version: "1" },
+      },
+    }),
+  });
+  await response.text();
+  return response.headers.get("mcp-session-id") ?? "";
+}
+
+describe("the standalone event stream of a session", () => {
+  test("answers with its headers before the first keepalive", async () => {
+    const sessionId = await openMcpSession();
+    const controller = new AbortController();
+    const response = await fetch(daemon.endpoint, {
+      headers: {
+        accept: "text/event-stream",
+        "mcp-session-id": sessionId,
+        "mcp-protocol-version": "2025-11-25",
+      },
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(2000)]),
+    });
+    controller.abort();
+    expect(response.headers.get("content-type")).toBe("text/event-stream");
+  });
+});
+
 describe("a Host header that is not a valid URL authority", () => {
   for (const host of ["a b", "", "[::1", "127.0.0.1:PORT@evil"]) {
     test(`is refused like a foreign host: ${JSON.stringify(host)}`, async () => {

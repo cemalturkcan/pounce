@@ -135,6 +135,24 @@ export function refuseSecondDaemon(state: DaemonState, registry: DaemonRegistry)
     : `The daemon at ${registry.endpoint} (pid ${registry.pid}) is not responding; stop that process before starting another daemon.`;
 }
 
+const STREAM_OPENING = new TextEncoder().encode(": open\n\n");
+
+function openedEventStream(response: Response) {
+  if (!response.body || response.headers.get("content-type") !== "text/event-stream")
+    return response;
+  const reader = response.body.getReader();
+  const body = new ReadableStream<Uint8Array>({
+    start: (controller) => controller.enqueue(STREAM_OPENING),
+    pull: async (controller) => {
+      const { done, value } = await reader.read();
+      if (done) controller.close();
+      else controller.enqueue(value);
+    },
+    cancel: (reason) => reader.cancel(reason),
+  });
+  return new Response(body, { status: response.status, headers: response.headers });
+}
+
 function json(status: number, body: JsonValue, headers: Record<string, string> = {}) {
   return Response.json(body, { status, headers });
 }
@@ -261,7 +279,8 @@ export async function startDaemon(
       if (!session)
         return rpcError(404, "Session not found. Reconnect to start a new MCP session.");
       session.lastSeen = Date.now();
-      return session.transport.handleRequest(request, { parsedBody: body });
+      const response = await session.transport.handleRequest(request, { parsedBody: body });
+      return request.method === "GET" ? openedEventStream(response) : response;
     }
     if (request.method === "POST" && isInitialize(body))
       return (await openSession()).handleRequest(request, { parsedBody: body });
