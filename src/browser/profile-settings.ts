@@ -1,5 +1,4 @@
 import type { BrowserContext } from "playwright-core";
-import { inSequence } from "../shared/async.ts";
 import { ToolError } from "../shared/errors.ts";
 
 export const PERMISSION_NAMES = [
@@ -25,7 +24,35 @@ export const PERMISSION_NAMES = [
 
 type PermissionName = (typeof PERMISSION_NAMES)[number];
 
-type PermissionTarget = Pick<BrowserContext, "grantPermissions" | "clearPermissions">;
+type PermissionSession = {
+  send(method: "Browser.resetPermissions"): Promise<object>;
+  send(
+    method: "Browser.setPermission",
+    params: {
+      permission: { name: string; sysex?: boolean };
+      setting: "granted";
+      origin: string;
+    },
+  ): Promise<object>;
+};
+
+type PermissionTarget = {
+  browser(): { newBrowserCDPSession(): Promise<PermissionSession> } | null;
+};
+
+const describePermission = (name: PermissionName) => {
+  if (name === "midi-sysex") return [{ name: "midi", sysex: true }];
+  if (name === "local-network-access")
+    return [{ name }, { name: "local-network" }, { name: "loopback-network" }];
+  return [{ name }];
+};
+
+const allowOn = (session: PermissionSession, origin: string, names: PermissionName[]) =>
+  names
+    .flatMap(describePermission)
+    .map((permission) =>
+      session.send("Browser.setPermission", { permission, setting: "granted", origin }),
+    );
 
 type HttpCredential = { origin: string; secret: string; username: string; password: string };
 
@@ -61,34 +88,47 @@ export class ProfileSettings {
   private readonly grants = new Map<string, Set<PermissionName>>();
   private readonly localOrigins = new Set<string>();
   private readonly held = new Map<string, { origin: string; names: PermissionName[] }>();
+  private readonly sessions = new WeakMap<object, Promise<PermissionSession>>();
 
   async apply(context: BrowserContext) {
     if (this.credentials.size) await this.applyCredentials(context);
-    await this.applyGrants(context);
+    await this.regrant(context);
   }
 
-  private async applyGrants(context: PermissionTarget) {
-    await inSequence([...this.grants], ([origin, names]) =>
-      context.grantPermissions([...names], { origin }),
-    );
-    await inSequence([...this.localOrigins], (origin) =>
-      context.grantPermissions(["local-network-access"], { origin }),
-    );
-    await inSequence([...this.held.values()], ({ origin, names }) =>
-      context.grantPermissions(names, { origin }),
-    );
+  private browserSession(context: PermissionTarget) {
+    const browser = context.browser();
+    if (!browser)
+      throw new ToolError("The browser is closed.", "Open a page with navigate and try again.");
+    const session = this.sessions.get(browser) ?? browser.newBrowserCDPSession();
+    this.sessions.set(browser, session);
+    session.catch(() => this.sessions.delete(browser));
+    return session;
   }
 
+  // Playwright's grantPermissions denies every permission of the origin that it does not name.
+  private async allow(context: PermissionTarget, origin: string, names: PermissionName[]) {
+    const session = await this.browserSession(context);
+    await Promise.all(allowOn(session, origin, names));
+  }
+
+  // One batch on one session: Chrome carries out the messages in order, so no other change gets in between.
   private async regrant(context: PermissionTarget) {
-    await context.clearPermissions();
-    await this.applyGrants(context);
+    const session = await this.browserSession(context);
+    await Promise.all([
+      session.send("Browser.resetPermissions"),
+      ...[...this.grants].flatMap(([origin, names]) => allowOn(session, origin, [...names])),
+      ...[...this.localOrigins].flatMap((origin) =>
+        allowOn(session, origin, ["local-network-access"]),
+      ),
+      ...[...this.held.values()].flatMap(({ origin, names }) => allowOn(session, origin, names)),
+    ]);
   }
 
   async hold(context: PermissionTarget, holder: string, origin: string, names: PermissionName[]) {
     const previous = this.held.get(holder);
     this.held.set(holder, { origin, names });
     if (previous && previous.origin !== origin) await this.regrant(context);
-    else await context.grantPermissions(names, { origin });
+    else await this.allow(context, origin, names);
   }
 
   async release(context: PermissionTarget, holder: string) {
@@ -104,7 +144,7 @@ export class ProfileSettings {
     }
     if (!/^https?:$/.test(origin.protocol) || !isLocalNetworkHost(origin.hostname)) return;
     this.localOrigins.add(origin.origin);
-    await context.grantPermissions(["local-network-access"], { origin: origin.origin });
+    await this.allow(context, origin.origin, ["local-network-access"]);
   }
 
   async setCredential(context: BrowserContext, credential: HttpCredential) {
@@ -145,7 +185,7 @@ export class ProfileSettings {
     const merged = this.grants.get(origin) ?? new Set<PermissionName>();
     for (const name of names) merged.add(name);
     this.grants.set(origin, merged);
-    await context.grantPermissions([...merged], { origin });
+    await this.allow(context, origin, names);
     return [...merged];
   }
 
