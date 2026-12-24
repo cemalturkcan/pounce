@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { sleep } from "../shared/async.ts";
 import { isLocalNetworkHost, ProfileSettings } from "./profile-settings.ts";
 
 test("loopback and private hosts count as local network", () => {
@@ -31,24 +32,51 @@ test("public hosts and look-alikes do not count as local network", () => {
   }
 });
 
-function recordingContext() {
+const answered = () => sleep(1);
+const unanswered = () => new Promise<void>(() => undefined);
+
+function recordingContext(answer = answered) {
   let granted = new Map<string, Set<string>>();
-  const context = {
-    grantPermissions: async (names: string[], options?: { origin?: string }) => {
-      const origin = options?.origin ?? "*";
-      const merged = granted.get(origin) ?? new Set<string>();
-      for (const name of names) merged.add(name);
-      granted.set(origin, merged);
-    },
-    clearPermissions: async () => {
-      granted = new Map();
+  const session = {
+    send: async (
+      method: "Browser.setPermission" | "Browser.resetPermissions",
+      params?: { permission: { name: string }; origin: string },
+    ) => {
+      await sleep(1);
+      if (method === "Browser.resetPermissions") granted = new Map();
+      if (params) {
+        const names = granted.get(params.origin) ?? new Set<string>();
+        granted.set(params.origin, names.add(params.permission.name));
+      }
+      await answer();
+      return {};
     },
   };
+  const browser = { newBrowserCDPSession: async () => session };
   return {
-    context,
+    context: { browser: () => browser },
     granted: (origin: string) => [...(granted.get(origin) ?? [])].toSorted(),
   };
 }
+
+test("a grant does not wait for the answer to the one before", async () => {
+  const settings = new ProfileSettings();
+  const { context, granted } = recordingContext(unanswered);
+  void settings.grant(context, "https://first.example", ["notifications"]);
+  void settings.grant(context, "https://second.example", ["notifications"]);
+  await sleep(20);
+  expect(granted("https://second.example")).toEqual(["notifications"]);
+});
+
+test("a new browser does not wait for a change left open in the closed one", async () => {
+  const settings = new ProfileSettings();
+  const closed = recordingContext(unanswered);
+  const opened = recordingContext();
+  void settings.hold(closed.context, "tab-a", "https://maps.example", ["geolocation"]);
+  void settings.release(closed.context, "tab-a");
+  await settings.grant(opened.context, "https://maps.example", ["notifications"]);
+  expect(opened.granted("https://maps.example")).toEqual(["notifications"]);
+});
 
 test("releasing a held grant keeps the grants made with site grant", async () => {
   const settings = new ProfileSettings();
@@ -77,6 +105,17 @@ test("releasing one holder keeps another holder's grant", async () => {
   await settings.hold(context, "tab-b", "https://other.example", ["geolocation"]);
   await settings.release(context, first);
   expect(granted("https://other.example")).toEqual(["geolocation"]);
+});
+
+test("clearing grants while a closed tab releases its own leaves none behind", async () => {
+  const settings = new ProfileSettings();
+  const { context, granted } = recordingContext();
+  await settings.grant(context, "https://maps.example", ["camera", "microphone", "notifications"]);
+  await settings.hold(context, "tab-a", "https://maps.example", ["geolocation"]);
+  const released = settings.release(context, "tab-a");
+  await sleep(2);
+  await Promise.all([released, settings.clearGrants(context)]);
+  expect(granted("https://maps.example")).toEqual([]);
 });
 
 test("clearing the grants made with site grant keeps a held grant", async () => {
