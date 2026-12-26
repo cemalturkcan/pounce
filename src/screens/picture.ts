@@ -1,1 +1,363 @@
-export { notThereYet as picture } from "./request.ts";
+import type { ScreencastFrame } from "../browser/recording.ts";
+import type { CDPSession } from "playwright-core";
+import { imageSize, JPEG_QUALITY } from "../ask/model-images.ts";
+import type { Tab } from "../browser/tab.ts";
+import {
+  ScreenError,
+  type Answer,
+  type RequestOf,
+  type ScreenContext,
+  type Send,
+} from "./request.ts";
+import { Video } from "./video.ts";
+
+type Watch = RequestOf<"watch">;
+type View = {
+  source: Source;
+  send: Send;
+  watch: Watch;
+  remove: () => void;
+  current?: Captured;
+  whole: boolean;
+  draining: boolean;
+  number: number;
+  last: number | null;
+  document?: string;
+};
+const connections = new WeakMap<AbortSignal, Map<number, View>>();
+const sources = new WeakMap<Tab, Source>();
+
+export function showing(signal: AbortSignal, tab: Tab) {
+  return Array.from(connections.get(signal)?.values() ?? []).some(
+    (view) => view.source.tab === tab && view.document && view.document === tab.screen?.document,
+  );
+}
+
+function still(bytes: Buffer<ArrayBuffer>, format: "jpeg" | "png") {
+  const size = imageSize(bytes);
+  if (!size) throw new Error("No picture.");
+  return { bytes, format, ...size, codec: null, whole: true };
+}
+
+type Captured = {
+  bytes: Buffer<ArrayBuffer>;
+  format: "png" | "jpeg";
+  document: string;
+  at: number;
+  jpeg?: Promise<Buffer<ArrayBuffer>>;
+};
+type Output = Watch["format"] | number;
+
+function jpeg(capture: Captured) {
+  if (capture.format === "jpeg") return capture.bytes;
+  return (capture.jpeg ??= new Bun.Image(capture.bytes)
+    .jpeg()
+    .bytes()
+    .then((bytes) => Buffer.from(bytes)));
+}
+
+class Source {
+  readonly tab: Tab;
+  private readonly views = new Set<View>();
+  private readonly video = new Video();
+  private session?: CDPSession;
+  private timer?: NodeJS.Timeout;
+  private latest?: Captured;
+  private mode?: Output;
+  private busy = false;
+  private behind = 0;
+  private catchUp?: NodeJS.Timeout;
+  private starting = false;
+
+  constructor(tab: Tab) {
+    this.tab = tab;
+    tab.page.once("close", this.close);
+  }
+
+  private async start() {
+    const { page } = this.tab;
+    const session = await page.context().newCDPSession(page);
+    if (!this.views.size) return session.detach();
+    this.session = session;
+    session.on("Page.screencastFrame", this.received);
+    session.once("close", () => {
+      this.session = undefined;
+      this.silent(new Error("Capture ended."));
+    });
+    this.configure();
+  }
+
+  private configure() {
+    const { session } = this;
+    if (!this.views.size) return;
+    if (!session) {
+      if (!this.starting) {
+        this.starting = true;
+        void this.start()
+          .catch((cause: Error) => this.silent(cause))
+          .finally(() => {
+            this.starting = false;
+          });
+      }
+      return;
+    }
+    const watches = [...this.views].map((v) => v.watch);
+    const format = !this.behind && watches.some((w) => w.format === "png") ? "png" : "jpeg";
+    let maxWidth: number | undefined = 0;
+    for (const { width } of watches) {
+      if (width === null) {
+        maxWidth = undefined;
+        break;
+      }
+      maxWidth = Math.max(maxWidth, width);
+    }
+    const mode = maxWidth ?? format;
+    if (this.mode === mode) return;
+    const previous = this.mode;
+    this.mode = mode;
+    this.latest = undefined;
+    if (previous) void session.send("Page.stopScreencast").catch(() => undefined);
+    void session
+      .send("Page.startScreencast", { format, quality: JPEG_QUALITY, maxWidth })
+      .catch((cause: Error) => this.silent(cause));
+  }
+
+  private readonly received = ({ data, metadata, sessionId }: ScreencastFrame) => {
+    void this.session?.send("Page.screencastFrameAck", { sessionId }).catch(() => undefined);
+    const document = this.tab.screen?.document;
+    const at = metadata.timestamp === undefined ? Date.now() : metadata.timestamp * 1000;
+    if (!document || !this.views.size || at < (this.tab.documentAt ?? 0)) return;
+    const bytes = Buffer.from(data, "base64");
+    const format = bytes[0] === 0x89 ? "png" : "jpeg";
+    if (!imageSize(bytes)) return this.silent(new Error("No picture."));
+    const last = this.latest;
+    if (last?.document === document && (at < last.at || last.bytes.equals(bytes))) return;
+    this.latest = { bytes, format, document, at };
+    this.schedule();
+    if (last?.document === document && format === "png" && this.mode === "png") {
+      const interval = at - last.at;
+      const lag = Date.now() - at;
+      if (interval > 0 && lag > interval) {
+        this.behind = lag;
+        this.configure();
+      }
+    }
+    if (this.behind) {
+      clearTimeout(this.catchUp);
+      this.catchUp = setTimeout(() => {
+        this.behind = 0;
+        this.configure();
+      }, this.behind);
+    }
+  };
+
+  private readonly close = () => {
+    for (const view of this.views) view.remove();
+  };
+
+  private silent(cause: Error, views = this.views) {
+    if (views === this.views) {
+      this.latest = undefined;
+      this.mode = undefined;
+      clearTimeout(this.catchUp);
+      this.behind = 0;
+      this.video.close();
+    }
+    for (const view of views) {
+      if (!this.views.has(view)) continue;
+      if (views === this.views) view.current = undefined;
+      view.document = undefined;
+      view.whole = true;
+      view.send({
+        kind: "silent",
+        tab: this.tab.id,
+        view: view.watch.view,
+        last: view.last,
+        reason: /protect|prohibit|not allowed/i.test(cause.message) ? "protected" : "source",
+      });
+    }
+  }
+
+  refresh(view: View) {
+    this.views.add(view);
+    view.whole = true;
+    view.current = undefined;
+    this.configure();
+    this.schedule();
+  }
+
+  remove(view: View) {
+    this.views.delete(view);
+    if (![...this.views].some((v) => v.watch.format === "h264")) this.video.close();
+    if (this.views.size) return this.configure();
+    clearTimeout(this.timer);
+    clearTimeout(this.catchUp);
+    sources.delete(this.tab);
+    this.tab.page.off("close", this.close);
+    this.session?.off("Page.screencastFrame", this.received);
+    void this.session?.detach().catch(() => undefined);
+  }
+
+  private blocked(view: View) {
+    if (view.draining) return true;
+    if (!view.send.blocked) return false;
+    view.draining = true;
+    void view.send.blocked.then(() => {
+      view.draining = false;
+      if (this.views.has(view)) {
+        view.current = undefined;
+        view.whole = view.watch.width === null;
+        this.schedule();
+      }
+    });
+    return true;
+  }
+
+  private schedule() {
+    const capture = this.latest;
+    if (this.busy || !capture || capture.document !== this.tab.screen?.document || !this.views.size)
+      return;
+    clearTimeout(this.timer);
+    const groups = new Map<Output, View[]>();
+    const now = Date.now();
+    let delay = Infinity;
+    for (const view of this.views) {
+      if (view.current === capture || this.blocked(view)) continue;
+      const { width, format } = view.watch;
+      const wait = view.last && width && !view.whole ? view.last + 1000 - now : 0;
+      if (wait > 0) {
+        delay = Math.min(delay, wait);
+        continue;
+      }
+      const key = width ?? (format === "png" ? capture.format : format);
+      const group = groups.get(key) ?? [];
+      group.push(view);
+      groups.set(key, group);
+    }
+    if (!groups.size) {
+      if (Number.isFinite(delay)) this.timer = setTimeout(() => this.schedule(), delay);
+      return;
+    }
+    if (groups.has("h264"))
+      groups.set(
+        "h264",
+        [...this.views].filter((v) => v.watch.format === "h264" && !this.blocked(v)),
+      );
+    this.busy = true;
+    void Promise.all(
+      [...groups].map(([key, views]) =>
+        this.deliver(capture, key, views).catch((cause: Error) =>
+          this.silent(cause, new Set(views)),
+        ),
+      ),
+    ).finally(() => {
+      this.busy = false;
+      this.schedule();
+    });
+  }
+
+  private async deliver(capture: Captured, key: Output, views: View[]) {
+    const { document } = capture;
+    const whole = views.some((v) => v.whole || v.document !== document);
+    for (const view of views) view.current = capture;
+    const frame = await this.render(capture, key, whole);
+    if (!frame) return;
+    if (this.tab.screen?.document !== document) return;
+    const { bytes, ...details } = frame;
+    const recipients = views.filter(
+      (view) => view.current === capture && this.views.has(view) && !this.blocked(view),
+    );
+    for (const view of recipients) {
+      view.last = Date.now();
+      view.document = document;
+      view.whole = false;
+      view.send(
+        {
+          kind: "picture",
+          view: view.watch.view,
+          tab: this.tab.id,
+          number: ++view.number,
+          document,
+          time: view.last,
+          ...details,
+        },
+        bytes,
+      );
+    }
+  }
+
+  private async render(capture: Captured, key: Output, whole: boolean) {
+    switch (key) {
+      case "h264": {
+        const source = await jpeg(capture);
+        if (![...this.views].some((v) => v.watch.format === "h264")) return;
+        return this.video.encode(source, whole);
+      }
+      case "png":
+        return still(capture.bytes, key);
+      case "jpeg":
+        return still(await jpeg(capture), key);
+      default:
+        if (capture.format === "jpeg" && imageSize(capture.bytes)?.width === key)
+          return still(capture.bytes, "jpeg");
+        return still(
+          Buffer.from(await new Bun.Image(capture.bytes).resize(key).jpeg().bytes()),
+          "jpeg",
+        );
+    }
+  }
+}
+
+function watch({ manager, send, signal }: ScreenContext, request: Watch) {
+  const tab = manager.peekTab(request.tab);
+  if (!tab?.screen || tab.id !== request.tab || tab.closingByTool)
+    throw new ScreenError("unknown_tab", "This tab is not open.");
+  if (request.surface === "window")
+    throw new ScreenError(
+      tab.browser === "owner" ? "refused" : "not_there_yet",
+      "The window is not available.",
+    );
+  const views = connections.get(signal) ?? new Map<number, View>();
+  if (!connections.has(signal)) {
+    connections.set(signal, views);
+    signal.addEventListener(
+      "abort",
+      () => {
+        for (const view of views.values()) view.remove();
+      },
+      { once: true },
+    );
+  }
+  views.get(request.view)?.remove();
+  const source = sources.get(tab) ?? new Source(tab);
+  sources.set(tab, source);
+  const view: View = {
+    source,
+    send,
+    watch: request.width === null ? request : { ...request, format: "jpeg" },
+    number: 0,
+    last: null,
+    whole: true,
+    draining: false,
+    remove() {
+      views.delete(request.view);
+      source.remove(view);
+    },
+  };
+  views.set(request.view, view);
+  source.refresh(view);
+}
+
+export function picture(
+  context: ScreenContext,
+  request: RequestOf<"watch" | "unwatch" | "whole">,
+): Answer {
+  if (request.kind === "watch") watch(context, request);
+  else {
+    const view = connections.get(context.signal)?.get(request.view);
+    if (!view) throw new ScreenError("unknown_view", "This view is not open.");
+    if (request.kind === "unwatch") view.remove();
+    else view.source.refresh(view);
+  }
+  return { message: { kind: "done", to: request.kind, id: request.id } };
+}

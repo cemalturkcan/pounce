@@ -8,7 +8,10 @@ export type Answer = {
   message: Extract<ServerMessage, { kind: "done" }>;
   bytes?: Uint8Array<ArrayBuffer>;
 };
-export type Send = (message: ServerMessage, bytes?: Uint8Array<ArrayBuffer>) => void;
+export type Send = {
+  (message: ServerMessage, bytes?: Uint8Array<ArrayBuffer>): void;
+  blocked?: Promise<void>;
+};
 export type ScreenContext = {
   manager: BrowserManager;
   screens: ScreenTabs;

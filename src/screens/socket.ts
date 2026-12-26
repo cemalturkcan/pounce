@@ -71,10 +71,30 @@ function dispatch(context: ScreenContext, request: Request): Answer | Promise<An
   }
 }
 
-type Queued = { context: ScreenContext; request: Request };
+type Queued = {
+  context: ScreenContext;
+  request: Request;
+  before?: Promise<void>;
+  finish?: () => void;
+};
 
-async function run({ context, request }: Queued) {
+function orderView(views: Map<number, Promise<void>>, view: number) {
+  const before = views.get(view);
+  const { promise, resolve } = Promise.withResolvers<void>();
+  views.set(view, promise);
+  return {
+    before,
+    finish() {
+      if (views.get(view) === promise) views.delete(view);
+      resolve();
+    },
+  };
+}
+
+async function run({ context, request, before, finish }: Queued) {
   try {
+    if (before) await before;
+    if ("view" in request && context.signal.aborted) return;
     const { message, bytes } = await dispatch(context, request);
     context.send(message, bytes);
   } catch (cause) {
@@ -83,14 +103,17 @@ async function run({ context, request }: Queued) {
         ? cause
         : new ScreenError("failed", "The browser could not complete this request.");
     context.send({ kind: "error", id: request.id, code, message });
+  } finally {
+    finish?.();
   }
 }
 
 class Requests {
   private readonly pending = new Map<string, Queued[]>();
 
-  queue(context: ScreenContext, request: Request) {
-    const item = { context, request };
+  queue(context: ScreenContext, request: Request, views: Map<number, Promise<void>>) {
+    const item: Queued = { context, request };
+    if ("view" in request) Object.assign(item, orderView(views, request.view));
     if (!("tab" in request)) return void run(item);
     const key = request.tab;
     const line = this.pending.get(key);
@@ -138,8 +161,15 @@ function serve(
   const reader = turpReader();
   const controller = new AbortController();
   const seen = new Set<number>();
+  const views = new Map<number, Promise<void>>();
   const send: Send = (message, bytes) => {
-    if (socket.writable) socket.write(encodeMessage(message, bytes));
+    if (!socket.writable || socket.write(encodeMessage(message, bytes)) || send.blocked) return;
+    send.blocked = new Promise<void>((resolve) => {
+      socket.once("drain", () => {
+        send.blocked = undefined;
+        resolve();
+      });
+    });
   };
   const { serverName: name, serverVersion: version } = manager.config;
   send({ kind: "hello", version: PROTOCOL_VERSION, server: { name, version } });
@@ -170,7 +200,7 @@ function serve(
     }
     if (!listeners.has(send) || seen.has(message.id)) return invalid(message.id);
     seen.add(message.id);
-    requests.queue({ manager, screens, bytes, send, signal: controller.signal }, message);
+    requests.queue({ manager, screens, bytes, send, signal: controller.signal }, message, views);
   }
   socket.on("data", (chunk: Buffer) => {
     try {

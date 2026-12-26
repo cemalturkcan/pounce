@@ -165,6 +165,12 @@ A tab:
   is whole.
 - When nothing moves nothing is sent, and that is no fault. `silent` says that no picture can come: `source`, the page or
   the browser gives none; `protected`, the browser does not let it be captured. The next picture ends it.
+- **Filled:** A width asks for a JPEG thumbnail. An explicit `whole` or a new watch also refreshes a still page.
+  Requests for one view keep their order across tabs. Its number starts over on replacement. When PNG takes
+  longer than the gap between changes, the page switches to JPEG until it is still for that long. H.264 pads
+  odd dimensions to even ones without scaling.
+- **Filled:** A socket that has not drained gets a fresh whole picture after the drain, not a queue of old ones.
+  A silent view resumes with a whole picture too. Page input needs a picture of this document on this connection.
 - Sound comes from tabs of the agents' browser alone; `listen` for one of the owner's is `refused`.
 
 ## The owner's hand on a tab

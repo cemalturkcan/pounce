@@ -364,6 +364,8 @@ function reloadNote(page: Page, state: EmulationState) {
   return `The page was loaded as ${before} and keeps what it detected then; reload it (navigate with url "reload") so it loads as ${now}.`;
 }
 
+export const emulatesTouch = (page: Page) => states.get(page)?.touch === true;
+
 export const emulatesOffline = (page: Page) => states.get(page)?.offline === true;
 
 async function stateFor(page: Page, profile: ProfileSettings) {
