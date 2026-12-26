@@ -12,6 +12,7 @@ async function whileOpeningTabs<T>(work: () => Promise<T>) {
     if (!running) return;
     const opened = await call("navigate", { url: "about:blank" });
     if (opened.isError) failures.push(opened.text);
+    else await ok("tabs", { close: openedTab(opened.text) });
     return keepOpening();
   };
   const openers = Array.from({ length: 4 }, keepOpening);
@@ -29,6 +30,13 @@ test("a popup that opens while other tabs keep opening is not reported as blocke
     ok("navigate", { tab, url: `${fixture().url}/popup-onload` }),
   );
   expect(result).not.toMatch(/popup was blocked/);
+});
+
+test("tabs that keep opening beside a test are gone when it ends", async () => {
+  await ok("navigate", { url: "about:blank" });
+  const before = mcp.deps.manager.listTabs().length;
+  await whileOpeningTabs(() => Bun.sleep(300));
+  expect(mcp.deps.manager.listTabs()).toHaveLength(before);
 });
 
 test("popups that close themselves while tabs keep opening leave those opens working", async () => {
