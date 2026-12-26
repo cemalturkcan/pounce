@@ -116,6 +116,7 @@ export class HandleTable {
 
 type HostEvents = {
   onLog: (line: string) => void;
+  onPending?: (call: Promise<unknown>) => void;
   onCallbackError: (label: string, cause: unknown) => void;
   onUnhandledRejection: (cause: unknown) => void;
   onCallFailedAfterEnd: (cause: unknown) => void;
@@ -367,6 +368,7 @@ export class ScriptHost {
   }
 
   private pend(pending: Promise<unknown>, method?: string) {
+    this.events.onPending?.(pending);
     this.nextPending += 1;
     const id = this.nextPending;
     void pending.then(

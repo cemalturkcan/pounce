@@ -15,6 +15,7 @@ import { isCallable } from "../script/wire.ts";
 import { isStreamingMime, isTextualMime } from "../shared/mime.ts";
 import type { ProfileSettings } from "./profile-settings.ts";
 import { logEvent } from "../log/logger.ts";
+import { ignoreRequest } from "./network.ts";
 import { downloadFolder, reserveDownload } from "./downloads.ts";
 import { consoleHookMode, openErrorChannel } from "./page-hooks.ts";
 import { answerForScript, answerLookOnly, dialogClosed, holdDialog } from "./dialogs.ts";
@@ -148,10 +149,12 @@ export function watchTab(tab: Tab, host: TabHost) {
   });
   page.on("crash", () => {
     host.crashed(tab);
+    if (tab.screen?.holder) return;
     logEvent("tab_crash", { tab: tab.id, owner: tab.owner, url: page.url() }, "warn");
     pushEvent(tab, "the page crashed; reload it with navigate or close the tab");
   });
   page.on("console", (message) => {
+    if (tab.screen?.holder) return;
     const level = message.type();
     const { url, lineNumber, columnNumber } = message.location();
     pushConsole(tab, {
@@ -167,6 +170,7 @@ export function watchTab(tab: Tab, host: TabHost) {
     });
   });
   page.on("pageerror", (error) => {
+    if (tab.screen?.holder) return;
     pushConsole(tab, {
       url: page.url(),
       documentId: tab.currentDocument,
@@ -205,6 +209,7 @@ export function watchTab(tab: Tab, host: TabHost) {
     return { id: networkId, documentId: documentOf.get(request) ?? messageDocument(tab, true) };
   };
   page.on("request", (request) => {
+    if (ignoreRequest(tab, request)) return;
     const documentId =
       request.isNavigationRequest() && request.frame() === page.mainFrame()
         ? navigationRequested(tab, request.url(), request.redirectedFrom() !== null)
@@ -218,6 +223,7 @@ export function watchTab(tab: Tab, host: TabHost) {
   page.on("requestfinished", (request) => tab.pending.delete(request));
   page.on("response", (response) => {
     const request = response.request();
+    if (ignoreRequest(tab, request)) return;
     const { id, documentId: requestDocument } = identityOf(request);
     let owningDocument = requestDocument;
     if (request.isNavigationRequest() && response.frame() === page.mainFrame()) {
@@ -260,6 +266,7 @@ export function watchTab(tab: Tab, host: TabHost) {
     });
   }
   page.on("requestfailed", (request) => {
+    if (ignoreRequest(tab, request)) return;
     const answered = tab.network.some(
       (entry) => entry.request === request && !showsResponse(entry.status),
     );
@@ -369,6 +376,12 @@ function watchSession(host: TabHost, tab: Tab) {
         tab.documentAt = Date.now();
         tab.routes += 1;
         if (type === "BackForwardCacheRestore") tab.loads += 1;
+        if (tab.screen?.holder) {
+          tab.document = undefined;
+          tab.committingDocument = undefined;
+          documentCommitted(tab, "");
+          return;
+        }
         documentCommitted(tab, frame.url, {
           loaderId: frame.loaderId,
           restored: type === "BackForwardCacheRestore",
@@ -381,6 +394,7 @@ function watchSession(host: TabHost, tab: Tab) {
     .catch(() => undefined);
 }
 function expectPopup(host: TabHost, tab: Tab, url: string, userGesture: boolean) {
+  if (tab.screen?.holder) return;
   const openedAt = Date.now();
   let settle: (() => void) | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;

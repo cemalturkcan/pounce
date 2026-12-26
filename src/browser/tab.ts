@@ -153,6 +153,7 @@ export function pushEvent(
   text: string | (() => string),
   options: { at?: number; stamped?: boolean } = {},
 ) {
+  if (tab.screen?.holder) return;
   pushBounded(
     tab.events,
     { at: options.at ?? Date.now(), text, stamped: options.stamped },

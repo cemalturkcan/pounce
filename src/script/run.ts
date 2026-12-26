@@ -1,5 +1,7 @@
+import { AgentWork, INTERRUPTED, OWNER_HAS_TAB, trackPress } from "../screens/holder.ts";
 import type { Locator, Page } from "playwright-core";
 import { type BrowserManager, checkAgentClose, DRAW_WAIT_MS } from "../browser/manager.ts";
+import { visibleRequests } from "../browser/network.ts";
 import { BROWSERS, checkAddress } from "../browser/browsers.ts";
 import { recordedSelectors } from "../shared/call-scope.ts";
 import { logEvent } from "../log/logger.ts";
@@ -86,6 +88,36 @@ function scriptFailure(cause: unknown, code: string, logs: string[]) {
   return new ToolError([error.message, ...logLines].join("\n"), undefined, { error }, { cause });
 }
 
+function scriptInput<Owner extends object>(
+  manager: BrowserManager,
+  object: Owner,
+  method: "down" | "up",
+) {
+  for (const candidate of manager.listTabs()) {
+    const { keyboard, mouse } = candidate.page;
+    if (object === keyboard)
+      return async (...args: unknown[]) => {
+        const key = z.string().parse(args[0]);
+        await keyboard[method](key);
+        trackPress(candidate, "key:" + key, method === "down" ? () => keyboard.up(key) : undefined);
+      };
+    if (object === mouse)
+      return async (...args: unknown[]) => {
+        const { button } = z
+          .object({ button: z.enum(["left", "middle", "right"]).default("left") })
+          .parse(args[0] ?? {});
+        await callMember(mouse, method, args);
+        trackPress(
+          candidate,
+          "button:" + button,
+          method === "down" ? () => mouse.up({ button }) : undefined,
+        );
+      };
+  }
+
+  return undefined;
+}
+
 export async function runScript(
   deps: ScriptDeps,
   owner: string,
@@ -135,7 +167,9 @@ export async function runScript(
     const parent = opener ? manager.tabOf(opener) : undefined;
     if (parent && (parent.owner === owner || rendering.has(parent))) keepReached(target);
   };
+  const work = new AgentWork(() => void host.halt({ reason: "cancelled", message: INTERRUPTED }));
   const drive = (target: Tab) => {
+    work.enter(target);
     (target.scripts ??= new Set()).add(watch);
     driven.add(target);
     keepRendering(target);
@@ -233,6 +267,7 @@ export async function runScript(
     { page: tab?.page, context, scope },
     {
       onLog: log,
+      onPending: (pending) => work.retain(pending),
       onCallbackError: (label, cause) =>
         log(`Error in a ${label} callback: ${describedThrow(cause, recordedSelectors()).message}`),
       onUnhandledRejection: (cause) =>
@@ -244,13 +279,39 @@ export async function runScript(
       },
       onExport: (object, method) => {
         const reached = manager.tabOf(object);
-        if (reached) void keepIfScripts(reached, method);
+        if (reached) {
+          work.enter(reached);
+          void keepIfScripts(reached, method);
+        }
       },
       replacement: (object, method) => {
         const ownerContext = manager.ownerContext;
-        if (object === ownerContext) {
+        const browserContext =
+          object === context ? context : object === ownerContext ? ownerContext : undefined;
+        if (browserContext && (manager.screens || browserContext === ownerContext)) {
           if (method === "pages")
-            return () => ownerContext.pages().filter((page) => manager.tabOf(page));
+            return () =>
+              browserContext.pages().filter((page) => {
+                const candidate = manager.tabOf(page);
+                return !candidate?.screen?.holder && (object !== ownerContext || candidate);
+              });
+          if (manager.screens && method !== "newPage") {
+            if (
+              manager
+                .listTabs()
+                .some(
+                  (candidate) => candidate.page.context() === object && candidate.screen?.holder,
+                )
+            )
+              throw new ToolError(OWNER_HAS_TAB);
+            work.enter(browserContext);
+          }
+        }
+        if (manager.screens && (method === "down" || method === "up")) {
+          const input = scriptInput(manager, object, method);
+          if (input) return input;
+        }
+        if (object === ownerContext) {
           if (
             [
               "newPage",
@@ -274,6 +335,7 @@ export async function runScript(
         if (manager.screens && object === context && method === "newPage")
           return () => scope.openTab();
         const ownerTab = manager.tabOf(object);
+        if (ownerTab?.screen && method === "requests") return () => visibleRequests(ownerTab);
         if (manager.screens && method === "close") {
           if (ownerTab?.screen)
             return (...args: unknown[]) => {
@@ -322,7 +384,13 @@ export async function runScript(
     );
   }
   const onCancel = () =>
-    void host.halt({ reason: "cancelled", message: "The script was cancelled." });
+    void host.halt({
+      reason: "cancelled",
+      message:
+        options.signal?.reason instanceof ToolError && options.signal.reason.message === INTERRUPTED
+          ? INTERRUPTED
+          : "The script was cancelled.",
+    });
   if (options.signal?.aborted) onCancel();
   options.signal?.addEventListener("abort", onCancel, { once: true });
 
@@ -369,5 +437,6 @@ export async function runScript(
       message: "The script has already ended; browser objects from it can no longer be used.",
     });
     await host.release();
+    work.end();
   }
 }

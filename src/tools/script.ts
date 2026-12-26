@@ -1,4 +1,5 @@
 import vm from "node:vm";
+import { agentWork } from "../shared/call-scope.ts";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { withDeadline, withTimeout } from "../shared/async.ts";
@@ -194,13 +195,15 @@ export function registerScriptTools(server: McpServer, deps: ToolDeps) {
               uncheckedToJSON: false,
             }
           : evaluateMainValue(tab.page, source, z.unknown());
+      const evaluation = run();
+      agentWork()?.retain(evaluation);
       const {
         value: raw,
         replaced,
         plain,
         uncheckedToJSON,
       } = await withTimeout(
-        run(),
+        evaluation,
         timeout,
         () =>
           new ToolError(

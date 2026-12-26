@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { parseJson } from "../shared/decode.ts";
 import { isDeepStrictEqual } from "node:util";
+import { stopAgents } from "./holder.ts";
 import { checkAddress } from "../browser/browsers.ts";
 import type { CloseReason, ScreenTab, Tab } from "../browser/tab.ts";
 import {
@@ -91,6 +92,7 @@ export class ScreenTabs {
       document: crypto.randomUUID(),
       secret: parent?.secret ?? false,
     };
+    if (tab.screen.holder) await stopAgents(tab);
     const session = await tab.session;
     const worldName = "pounce-screen";
     const name = "pounceScreen";

@@ -318,7 +318,7 @@ export class Recording {
     try {
       const shown = this.encoder || this.frames ? await this.lastFrame() : undefined;
       this.captured = true;
-      void this.screencast.stop().catch(() => undefined);
+      await this.screencast.stop().catch(() => undefined);
       if (shown) this.write(shown, this.timeline.place(shown, stoppedAt - SLOT_MS));
       const runs = this.timeline.finish(stoppedAt);
       const last = runs[0];
@@ -345,6 +345,12 @@ export class Recording {
 }
 
 type RecordedTab = Pick<Tab, "id" | "page" | "documentAt">;
+
+const recordingOf = new WeakMap<RecordedTab, () => Promise<void>>();
+
+export async function finishRecording(tab: Tab) {
+  await recordingOf.get(tab)?.();
+}
 
 export class Recordings {
   private readonly byTab = new Map<string, Recording>();
@@ -376,10 +382,12 @@ export class Recordings {
       documentAt: () => (tab.page.isClosed() ? undefined : tab.documentAt),
     });
     this.byTab.set(tab.id, recording);
-    const onClose = () => void this.finishClosed(recording);
+    const onClose = () => void this.finishClosed(recording, "tab closed");
+    recordingOf.set(tab, () => this.finishClosed(recording, "owner took control"));
     tab.page.once("close", onClose);
     const releaseRendering = holdRendering();
     this.cleanups.set(recording, () => {
+      recordingOf.delete(tab);
       tab.page.off("close", onClose);
       releaseRendering();
     });
@@ -425,14 +433,15 @@ export class Recordings {
     return [...this.byTab.values()].map((recording) => recording.status());
   }
 
-  private async finishClosed(recording: Recording) {
+  private async finishClosed(recording: Recording, reason: string) {
     if (this.byTab.get(recording.tab) !== recording) return;
-    this.release(recording);
     try {
       const result = await recording.stop();
-      logEvent("recording_finished", { ...result, reason: "tab closed" });
+      logEvent("recording_finished", { ...result, reason });
     } catch (cause) {
       logEvent("recording_failed", { tab: recording.tab, error: messageOf(cause) }, "warn");
+    } finally {
+      this.release(recording);
     }
   }
 }

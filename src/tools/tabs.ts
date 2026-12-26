@@ -1,3 +1,4 @@
+import { OWNER_HAS_TAB } from "../screens/holder.ts";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { Response } from "playwright-core";
 import { z } from "zod";
@@ -222,7 +223,15 @@ export function registerTabTools(server: McpServer, deps: ToolDeps) {
     const listed = manager.listTabs();
     const tabs = await Promise.all(
       listed.map(async (tab) => {
-        const title = tab.dialog ? undefined : await pageTitle(tab.page);
+        const title = tab.dialog || tab.screen?.holder ? undefined : await pageTitle(tab.page);
+        if (tab.screen?.holder)
+          return {
+            id: tab.id,
+            browser: tab.browser,
+            ownership: tabOwnership(tab, owner),
+            url: "",
+            title: OWNER_HAS_TAB,
+          };
         return {
           id: tab.id,
           browser: tab.browser,

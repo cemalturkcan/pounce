@@ -102,6 +102,7 @@ export function installConsoleHook({ mode, channel, sites }: ConsoleHookInput) {
     host.endsWith(".localhost") ||
     host.endsWith(".test") ||
     sites.some((site) => host === site || host.endsWith(`.${site}`));
+  const paused = Symbol.for(channel);
   const key = Symbol.for("web-agent-mcp.console");
   if (key in window) return;
   type PageValue = string | number | bigint | boolean | symbol | object | null | undefined;
@@ -190,6 +191,7 @@ export function installConsoleHook({ mode, channel, sites }: ConsoleHookInput) {
       return `{"id":${entry.id},"level":"error","text":${native.json(native.slice(text, 0, 2000))},"time":${native.json(entry.time)}${located}}`;
     };
     const keep = (entry: Omit<HeldEntry, "time" | "id">) => {
+      if (window[paused]) return;
       const kept: HeldEntry = { ...entry, id: held.next, time: native.toIso(new native.Date()) };
       held.slots[held.next % LIMIT] = kept;
       held.next += 1;
@@ -301,6 +303,7 @@ export function installConsoleHook({ mode, channel, sites }: ConsoleHookInput) {
     },
   };
   const record = (level: string, parts: PageValue[], source?: string) => {
+    if (window[paused]) return;
     const text = parts
       .map((part) => {
         if (values.isText(part)) return part;
@@ -420,6 +423,40 @@ function installChannelWorld(channel: string) {
   });
 }
 
+const consolePause = new WeakMap<Tab, Promise<{ identifier: string }>>();
+const pausedFlag = `window[Symbol.for(${JSON.stringify(ERROR_CHANNEL)})]`;
+
+export async function pauseConsole(tab: Tab) {
+  const pending = consolePause.get(tab);
+  if (pending) return pending;
+  const setting = tab.session.then((session) =>
+    session.send("Page.addScriptToEvaluateOnNewDocument", {
+      source: pausedFlag + " = [];",
+      runImmediately: true,
+    }),
+  );
+  consolePause.set(tab, setting);
+  try {
+    return await setting;
+  } catch (cause) {
+    consolePause.delete(tab);
+    throw cause;
+  }
+}
+
+export async function resumeConsole(tab: Tab) {
+  const pending = consolePause.get(tab);
+  if (!pending) return;
+  const session = await tab.session;
+  await session.send("Page.removeScriptToEvaluateOnNewDocument", await pending);
+  const reset = await session.send("Page.addScriptToEvaluateOnNewDocument", {
+    source: "delete " + pausedFlag + ";",
+    runImmediately: true,
+  });
+  await session.send("Page.removeScriptToEvaluateOnNewDocument", reset);
+  consolePause.delete(tab);
+}
+
 const mainFrames = new WeakMap<Tab, string>();
 
 async function mainFrameOf(tab: Tab, session: CDPSession) {
@@ -457,6 +494,7 @@ function takeDelivery(
   source: number | undefined,
   options: { keepKnown: boolean },
 ) {
+  if (tab.screen?.holder) return;
   for (const line of (delivery.text ?? "").split("\n").filter(Boolean)) {
     const parsed = parseJson(line, keyedEntrySchema);
     if (!parsed.success) continue;

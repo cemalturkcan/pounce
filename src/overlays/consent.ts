@@ -20,6 +20,12 @@ function describe(click: OverlayClick) {
 
 const passes = new WeakMap<Tab, Promise<string | undefined>>();
 const watches = new WeakMap<Tab, symbol>();
+const clicking = new WeakMap<Tab, Promise<OverlayClick[]>>();
+
+export async function stopConsent(tab: Tab) {
+  watches.delete(tab);
+  await clicking.get(tab)?.catch(() => undefined);
+}
 
 function consentPass(tab: Tab, mode: Exclude<AutoConsent, "off">) {
   const pass = (passes.get(tab) ?? Promise.resolve(undefined)).then(() => clickConsent(tab, mode));
@@ -28,11 +34,10 @@ function consentPass(tab: Tab, mode: Exclude<AutoConsent, "off">) {
 }
 
 async function clickConsent(tab: Tab, mode: Exclude<AutoConsent, "off">) {
-  if (tab.page.isClosed()) return undefined;
-  const clicks = await withDeadline(
-    dismissOverlays(tab.page, { consent: mode, allowAccept: true, consentOnly: true }),
-    CONSENT_PASS_MS,
-  ).catch(() => undefined);
+  if (tab.page.isClosed() || tab.screen?.holder) return undefined;
+  const action = dismissOverlays(tab.page, { consent: mode, allowAccept: true, consentOnly: true });
+  clicking.set(tab, action);
+  const clicks = await withDeadline(action, CONSENT_PASS_MS).catch(() => undefined);
   if (!Array.isArray(clicks)) return undefined;
   const clicked = clicks.find((click: OverlayClick) => click.clicked);
   return clicked ? describe(clicked) : undefined;

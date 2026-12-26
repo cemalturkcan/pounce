@@ -5,7 +5,7 @@ import type { Config, Engine } from "../config/config.ts";
 import { inSequence, TIMED_OUT, withDeadline } from "../shared/async.ts";
 import { messageOf, ToolError } from "../shared/errors.ts";
 import { shownUrl } from "../shared/output.ts";
-import { recordSelector } from "../shared/call-scope.ts";
+import { agentWork, recordSelector } from "../shared/call-scope.ts";
 import { logEvent } from "../log/logger.ts";
 import { dropOldLoads, type IssuedRef, parseRef, type RefIdentity, refIdentities } from "./ref.ts";
 import {
@@ -65,6 +65,12 @@ const BEHIND_MARKER = "about:blank#web-agent-behind-";
 
 export const DRAW_WAIT_MS = 1000;
 
+function sighting(tab: Tab) {
+  return tab.screen?.holder
+    ? { id: tab.id, url: "(owner has this tab)" }
+    : { id: tab.id, url: tab.page.url(), title: tab.title };
+}
+
 export class BrowserManager {
   screens?: ScreenTabs;
   readonly config: Config;
@@ -119,9 +125,7 @@ export class BrowserManager {
       },
     };
     this.ids = new TabCounter(config.dataDir);
-    this.history = new TabHistory(config.dataDir, () =>
-      this.listTabs().map((tab) => ({ id: tab.id, url: tab.page.url(), title: tab.title })),
-    );
+    this.history = new TabHistory(config.dataDir, () => this.listTabs().map(sighting));
     setInterval(() => {
       if (this.running) void this.closeIdleOrphans().catch(() => undefined);
     }, ORPHAN_SWEEP_MS).unref();
@@ -404,10 +408,10 @@ export class BrowserManager {
     }
     if (this.windowOpener === tab) this.windowOpener = undefined;
     for (const check of tab.popupChecks) check.finish(false);
-    if (!tab.closingByTool && !this.shuttingDown)
+    if (!tab.closingByTool && !this.shuttingDown && !tab.screen?.holder)
       logEvent("tab_closed_outside", { tab: tab.id, owner: tab.owner, url: tab.page.url() });
     this.history.closed(
-      { id: tab.id, url: tab.page.url(), title: tab.title },
+      sighting(tab),
       this.shuttingDown ? "restart" : tab.closingByTool ? "closed" : "closed-outside",
     );
     const opener = tab.openerId ? this.tabs.get(tab.openerId) : undefined;
@@ -505,7 +509,8 @@ export class BrowserManager {
     if (tab && !tab.page.isClosed()) return tab;
     const open = this.listTabs()
       .map(
-        (candidate) => `${candidate.id} [${candidate.browser}] (${shownUrl(candidate.page.url())})`,
+        (candidate) =>
+          `${candidate.id} [${candidate.browser}] (${shownUrl(sighting(candidate).url)})`,
       )
       .join(", ");
     throw new ToolError(
@@ -538,6 +543,7 @@ export class BrowserManager {
       tab.lastSeenUrl = undefined;
       if (this.screens) {
         try {
+          if (openedBy === "agent") agentWork()?.enter(tab);
           await this.screens.opened(tab, openedBy);
         } catch (cause) {
           await this.closeTab(tab.id, { reason: "turp" }).catch(() => undefined);

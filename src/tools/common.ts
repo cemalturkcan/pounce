@@ -3,7 +3,9 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { type BrowserManager, DRAW_WAIT_MS } from "../browser/manager.ts";
 import { explainPolicyBlock } from "../browser/chrome-policy.ts";
+import { untilAborted } from "../shared/async.ts";
 import { describeError, ToolError } from "../shared/errors.ts";
+import { AgentWork, INTERRUPTED, OWNER_HAS_TAB } from "../screens/holder.ts";
 import type { JobRunner } from "../script/jobs.ts";
 import { type Logger, newRequestId, summarizeInput } from "../log/logger.ts";
 import {
@@ -200,7 +202,13 @@ function pointedText(
   return frame(fieldPointer(payload));
 }
 
-const tabField = z.object({ tab: z.string().optional() });
+const tabField = z.object({
+  tab: z.string().optional(),
+  tabs: z.array(z.string()).optional(),
+  close: z.array(z.string()).optional(),
+  job: z.string().optional(),
+});
+const rejected = (text: string) => ({ content: [{ type: "text" as const, text }], isError: true });
 const handlerNotes = z.array(z.string()).optional();
 const parentField = z.object({ parentRequestId: z.string().optional() });
 
@@ -237,7 +245,18 @@ export function defineTool<
       const requestId = newRequestId();
       const startedAt = performance.now();
       const owner = extra.sessionId ?? "stdio";
-      const tabId = tabField.safeParse(input).data?.tab;
+      const fields = tabField.safeParse(input).data;
+      const tabId = fields?.tab;
+      const jobTab =
+        fields?.job && deps.jobs.list().find((job) => job.id === fields.job?.trim())?.tabId;
+      const ids = [
+        ...(fields?.tabs ?? []),
+        ...(fields?.close ?? []),
+        ...(jobTab ? [jobTab] : []),
+        ...(tabId ? [tabId] : []),
+      ];
+      const targets = ids.flatMap((id) => deps.manager.peekTab(id) ?? []);
+      if (targets.some((target) => target.screen?.holder)) return rejected(OWNER_HAS_TAB);
       const tab = tabId === undefined ? undefined : deps.manager.peekTab(tabId);
       const moved = tab ? deps.manager.movedSinceSeen(tab) : undefined;
       const foreign =
@@ -264,8 +283,13 @@ export function defineTool<
       const endAction = tab ? deps.manager.beginAction(tab, spec.name, owner) : undefined;
       const endWork = deps.manager.beginWork(owner);
       const takeover = new AbortController();
+      const interruption = new ToolError(INTERRUPTED);
+      const ownerTake = new AbortController();
+      const work = new AgentWork(() => ownerTake.abort(interruption));
+      for (const target of targets) work.enter(target);
       const scope: CallScope = {
-        signal: AbortSignal.any([extra.signal, takeover.signal]),
+        work,
+        signal: AbortSignal.any([extra.signal, takeover.signal, ownerTake.signal]),
         steps: [],
       };
       let running: Promise<HandlerOutput> | undefined;
@@ -284,9 +308,10 @@ export function defineTool<
             inCallScope(scope, () => spec.handler(input, owner, signal, { requestId })),
           );
         });
+        const completed = untilAborted(running, ownerTake.signal, () => interruption);
         const output =
           tab && spec.racesDialogs !== false
-            ? await raceDialog(tab, running, (dialog) => {
+            ? await raceDialog(tab, completed, (dialog) => {
                 const acting = scope.acting ? `It opened after ${scope.acting}.` : "";
                 const done = scope.steps.length
                   ? `Done before the dialog:\n${scope.steps.join("\n")}`
@@ -296,7 +321,8 @@ export function defineTool<
                   .filter(Boolean)
                   .join("\n");
               })
-            : await running;
+            : await completed;
+        if (ownerTake.signal.aborted) return rejected(INTERRUPTED);
         const { text: rawText, structuredText, payloadFrame, images, data } = outputParts(output);
         notes.push(...(scope.notes ?? []));
         const text = withNote(rawText);
@@ -327,6 +353,7 @@ export function defineTool<
           },
         };
       } catch (cause) {
+        if (ownerTake.signal.aborted) return rejected(INTERRUPTED);
         notes.push(...(scope.notes ?? []));
         const base = describeError(cause, scope.selectors);
         const policy = await explainPolicyBlock(base, deps.manager.config.chromePolicyDirs).catch(
@@ -350,7 +377,9 @@ export function defineTool<
           structuredContent: spec.output && data && { ...deps.redactor.redactFields(data), text },
         };
       } finally {
-        if (takeover.signal.aborted && running && endAction)
+        if (running) work.retain(running);
+        work.end();
+        if ((takeover.signal.aborted || ownerTake.signal.aborted) && running && endAction)
           void running.then(endAction, endAction);
         else endAction?.();
         if (tab) deps.manager.markSeen(tab);

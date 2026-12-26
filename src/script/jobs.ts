@@ -1,5 +1,6 @@
 import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { AgentWork, INTERRUPTED } from "../screens/holder.ts";
 import { recordFault } from "../log/faults.ts";
 import { describeError, ToolError } from "../shared/errors.ts";
 import { logEvent } from "../log/logger.ts";
@@ -115,6 +116,9 @@ export class JobRunner {
     const line = tab ? this.lines.get(tab.id) : undefined;
     const ended = Promise.withResolvers<void>();
     const controller = new AbortController();
+    const action = new AgentWork(() => controller.abort(new ToolError(INTERRUPTED)));
+    if (tab) action.enter(tab);
+    void ended.promise.then(action.end);
     const job: Job = {
       id,
       owner,
@@ -232,7 +236,12 @@ export class JobRunner {
       "abort",
       () => {
         if (job.state === "queued")
-          void end("cancelled", new ToolError(`Job ${id} was cancelled before it started.`));
+          void end(
+            "cancelled",
+            controller.signal.reason instanceof ToolError
+              ? controller.signal.reason
+              : new ToolError(`Job ${id} was cancelled before it started.`),
+          );
       },
       { once: true },
     );

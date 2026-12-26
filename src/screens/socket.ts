@@ -19,7 +19,7 @@ import {
 } from "./request.ts";
 import { ScreenTabs, tabs } from "./tabs.ts";
 import { drawCopy } from "./draw-copy.ts";
-import { holder } from "./holder.ts";
+import { holder, interruptTake } from "./holder.ts";
 import { picture } from "./picture.ts";
 import { input } from "./input.ts";
 import { sound } from "./sound.ts";
@@ -71,30 +71,60 @@ function dispatch(context: ScreenContext, request: Request): Answer | Promise<An
   }
 }
 
+type Queued = { context: ScreenContext; request: Request };
+
+async function run({ context, request }: Queued) {
+  try {
+    const { message, bytes } = await dispatch(context, request);
+    context.send(message, bytes);
+  } catch (cause) {
+    const { code, message } =
+      cause instanceof ScreenError
+        ? cause
+        : new ScreenError("failed", "The browser could not complete this request.");
+    context.send({ kind: "error", id: request.id, code, message });
+  }
+}
+
 class Requests {
-  private readonly pending = new Map<string, Promise<void>>();
+  private readonly pending = new Map<string, Queued[]>();
 
   queue(context: ScreenContext, request: Request) {
-    const run = async () => {
-      try {
-        const { message, bytes } = await dispatch(context, request);
-        context.send(message, bytes);
-      } catch (cause) {
-        const { code, message } =
-          cause instanceof ScreenError
-            ? cause
-            : new ScreenError("failed", "The browser could not complete this request.");
-        context.send({ kind: "error", id: request.id, code, message });
-      }
-    };
-    if (!("tab" in request)) return void run();
+    const item = { context, request };
+    if (!("tab" in request)) return void run(item);
     const key = request.tab;
-    const previous = this.pending.get(key) ?? Promise.resolve();
-    const work = previous.then(run);
-    this.pending.set(key, work);
-    void work.finally(() => {
-      if (this.pending.get(key) === work) this.pending.delete(key);
-    });
+    const line = this.pending.get(key);
+    if (line) {
+      line.push(item);
+      this.interrupt(key, line);
+    } else {
+      const queue = [item];
+      this.pending.set(key, queue);
+      void this.drain(key, queue);
+    }
+  }
+
+  private interrupt(key: string, line: Queued[]) {
+    const first = line[0];
+    if (first?.request.kind !== "take") return;
+    const at = line.findIndex(
+      ({ request }, index) => index > 0 && ["give", "take", "close"].includes(request.kind),
+    );
+    if (at < 0) return;
+    if (at > 1) line.splice(1, 0, ...line.splice(at, 1));
+    const tab = first.context.manager.peekTab(key);
+    if (tab) interruptTake(tab, line[1]?.request.kind === "close");
+  }
+
+  private async drain(key: string, line: Queued[]): Promise<void> {
+    if (line[0]) {
+      const work = run(line[0]);
+      this.interrupt(key, line);
+      await work;
+      line.shift();
+      return this.drain(key, line);
+    }
+    this.pending.delete(key);
   }
 }
 

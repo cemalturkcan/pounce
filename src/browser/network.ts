@@ -1,10 +1,25 @@
-import type { Route } from "playwright-core";
+import type { Request, Route } from "playwright-core";
 import { inSequence, TIMED_OUT, withDeadline } from "../shared/async.ts";
 import { errorFrom, messageOf, ToolError } from "../shared/errors.ts";
 import { isStreamingMime, isTextualMime } from "../shared/mime.ts";
 import { SERVER_VERSION } from "../config/version.ts";
 import type { InterceptRule, NetworkEntry, Tab } from "./tab.ts";
 import { localClock } from "../shared/output.ts";
+
+const hidden = new WeakSet<Request>();
+
+export function ignoreRequest(tab: Tab, request: Request) {
+  const previous = request.redirectedFrom();
+  if (!tab.screen?.holder && !hidden.has(request) && !(previous && hidden.has(previous)))
+    return false;
+  hidden.add(request);
+  tab.pending.delete(request);
+  return true;
+}
+
+export async function visibleRequests(tab: Tab) {
+  return (await tab.page.requests()).filter((request) => !hidden.has(request));
+}
 
 const HAR_BODY_LIMIT = 2 * 1024 * 1024;
 const BODY_WAIT_MS = 3000;
@@ -259,9 +274,15 @@ async function fallBack(route: Route) {
   }
 }
 
-function buildHandler(spec: InterceptSpec, rule: InterceptRule) {
+const applying = new WeakMap<Tab, Set<Promise<void>>>();
+
+export async function finishInterceptions(tab: Tab) {
+  await Promise.all(applying.get(tab) ?? []);
+}
+
+function buildHandler(tab: Tab, spec: InterceptSpec, rule: InterceptRule) {
   const apply = buildAction(spec);
-  return async (route: Route) => {
+  const run = async (route: Route) => {
     rule.hits += 1;
     try {
       await apply(route);
@@ -269,6 +290,18 @@ function buildHandler(spec: InterceptSpec, rule: InterceptRule) {
       rule.errors += 1;
       rule.lastError = `${localClock(Date.now())} ${route.request().url().slice(0, 200)}: ${messageOf(cause).split("\n")[0]}`;
       await fallBack(route);
+    }
+  };
+  return async (route: Route) => {
+    if (tab.screen?.holder) return fallBack(route);
+    const pending = applying.get(tab) ?? new Set<Promise<void>>();
+    applying.set(tab, pending);
+    const action = run(route);
+    pending.add(action);
+    try {
+      await action;
+    } finally {
+      pending.delete(action);
     }
   };
 }
@@ -340,7 +373,7 @@ export async function addRule(tab: Tab, spec: InterceptSpec) {
     matcher,
     handler: async () => undefined,
   };
-  rule.handler = buildHandler(spec, rule);
+  rule.handler = buildHandler(tab, spec, rule);
   await tab.page.route(matcher, rule.handler);
   tab.rules.push(rule);
   return rule;
@@ -362,7 +395,7 @@ export async function removeRule(tab: Tab, id: number) {
 
 export async function clearRules(tab: Tab) {
   const count = tab.rules.length;
-  await inSequence(tab.rules, (rule) => removeRule(tab, rule.id));
+  await inSequence([...tab.rules], (rule) => removeRule(tab, rule.id));
   return count;
 }
 

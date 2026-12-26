@@ -181,6 +181,10 @@ A tab:
 - **Taking.** The tab is `taking` until the action has ended; no new one of an agent begins there. When it cannot be ended,
   `take` has no answer yet. `take` once more tries again and gets the answer; the one before is `cancelled`. After `give` the
   agents have the tab as before, and the waiting `take` is `cancelled`.
+- **Filled:** An already sent browser call may still have an effect. The tool says its result is unknown, and even a
+  timed-out or unawaited script call must settle before confirmation. Jobs queued on the tab are cancelled too. A tab
+  opened during the wait follows the outcome of its opener's take unless separately taken or given back. Recordings end
+  as on tab close; intercept rules are removed. Lists show the id and that the owner has the tab instead of page details.
 - **`hold`** is a number that is new with each confirmed `take`, also when the owner already had the tab. What comes with an
   older one is `stale`.
 - **`input` is looked at once more when it is carried out:** the tab is held with this `hold`, the `document` is the present

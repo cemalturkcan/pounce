@@ -1,7 +1,9 @@
+import type { AgentWork } from "../screens/holder.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 
 export type CallScope = {
   signal: AbortSignal;
+  work?: AgentWork;
   steps: string[];
   acting?: string;
   selectors?: Map<string, string>;
@@ -12,6 +14,10 @@ const scope = new AsyncLocalStorage<CallScope>();
 
 export function inCallScope<T>(call: CallScope, work: () => T) {
   return scope.run(call, work);
+}
+
+export function agentWork() {
+  return scope.getStore()?.work;
 }
 
 export function checkpoint() {

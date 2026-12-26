@@ -1,5 +1,6 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
+import { agentWork } from "../shared/call-scope.ts";
 import { z } from "zod";
 import {
   inSequence,
@@ -184,12 +185,10 @@ async function guarded<T extends SaveInput>(
   const limit = pageLimit(input);
   const halted = new AbortController();
   try {
+    const saving = work({ ...input, halt: halted.signal, deadline: Date.now() + limit });
+    agentWork()?.retain(saving);
     const outcome = await withDeadline(
-      untilAborted(
-        work({ ...input, halt: halted.signal, deadline: Date.now() + limit }),
-        input.signal,
-        () => new Error("cancelled before the page was saved"),
-      ),
+      untilAborted(saving, input.signal, () => new Error("cancelled before the page was saved")),
       limit,
     );
     if (outcome === TIMED_OUT)
