@@ -109,6 +109,7 @@ function landingFacts(report: Awaited<ReturnType<typeof landingReport>>): Naviga
 }
 
 const HOUR_MS = 60 * 60 * 1000;
+const ENDS_SESSION = "com.cemalturkcan.turp/ends-session";
 
 function authChallengeLine(response: Response | null) {
   const challenge = response?.status() === 401 ? response.headers()["www-authenticate"] : undefined;
@@ -281,7 +282,7 @@ export function registerTabTools(server: McpServer, deps: ToolDeps) {
     name: "tabs",
     title: "Tabs",
     description:
-      'List the open tabs and the server\'s state, or close tabs with close (one tab id or a list) and then list only the tabs that are left. Returns every tab with its id, owner, URL and title (or the dialog it waits on, or (unresponsive)), then the browser status (engine, Chrome version, profile; listing does not start the browser), the output directory where results and files are saved, the cookie banner setting, the secret store, the model adapter that ask_pages and compare_design use, the log directory with the errors of the last hour (read them with logs) and recent background errors. Ownership: "yours" tabs belong to this session; "other client" tabs belong to another agent session and "unclaimed" ones were opened by the browser or the user, so leave both alone unless the task is about them; "orphaned" tabs belonged to a session that has ended: any session may use or close them, using one makes it yours, and one nobody uses for 30 minutes is closed. Closing frees memory while cookies and sign-ins stay; close the tabs you opened once the task no longer needs them. A page that asks to confirm leaving (unsaved changes) keeps its tab open with an error line and the call fails; force: true closes it anyway and the changes are lost.',
+      'List the open tabs and the server\'s state, or close tabs with close (one tab id or a list) and then list only the tabs that are left. Returns every tab with its id, owner, URL and title (or the dialog it waits on, or (unresponsive)), then the browser status (engine, Chrome version, profile; listing does not start the browser), the output directory where results and files are saved, the cookie banner setting, the secret store, the model adapter that ask_pages and compare_design use, the log directory with the errors of the last hour (read them with logs) and recent background errors. Ownership: "yours" tabs belong to this session; "other client" tabs belong to another agent session and "unclaimed" ones were opened by the browser or the user, so leave both alone unless the task is about them; "orphaned" tabs belonged to a session that is gone without having closed them: any session may use or close them, using one makes it yours, and one nobody uses for 30 minutes is closed. Closing frees memory while cookies and sign-ins stay; close the tabs you opened once the task no longer needs them. A page that asks to confirm leaving (unsaved changes) keeps its tab open with an error line and the call fails; force: true closes it anyway and the changes are lost.',
     input: {
       close: z
         .union([z.string().transform((id) => [id]), z.array(z.string()).min(1)])
@@ -352,6 +353,34 @@ export function registerTabTools(server: McpServer, deps: ToolDeps) {
         ...listing.tabPointer,
       ].join("\n");
       return { text, structuredText, data };
+    },
+  });
+
+  defineTool(server, deps, {
+    name: "close_session_tabs",
+    title: "Close this session's tabs",
+    description:
+      "End the browser work of this session in one call: close every tab that is yours, also one that asks to confirm leaving (its unsaved changes are lost), and stop your scripts still running on them. Returns one line per closed tab with its title and URL, and nothing when you had none open. Tabs of other sessions, orphaned and unclaimed ones and the user's stay open. To close single tabs, use tabs with close.",
+    input: {},
+    destructive: true,
+    meta: { [ENDS_SESSION]: true },
+    handler: async (_input, owner) => {
+      const titles = new Map(
+        await Promise.all(
+          manager
+            .tabsOf(owner)
+            .map(async (tab) => [tab, tab.dialog ? undefined : await pageTitle(tab.page)] as const),
+        ),
+      );
+      const outcomes = await manager.closeTabsOf(owner);
+      const lines = outcomes.map(({ tab, failure }) => {
+        const title = JSON.stringify(titles.get(tab) ?? tab.title ?? "");
+        const line = `${title} ${shownUrl(tab.page.url())}`;
+        return failure === undefined ? line : `${line} is still open: ${failure.split("\n")[0]}`;
+      });
+      if (outcomes.some(({ failure }) => failure !== undefined))
+        throw new ToolError(lines.join("\n"));
+      return lines.join("\n");
     },
   });
 

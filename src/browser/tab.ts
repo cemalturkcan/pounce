@@ -114,7 +114,7 @@ export type Tab = {
   scripts?: Set<ScriptWatch>;
 };
 
-export type ScriptWatch = { owner: string; log: (line: string) => void };
+export type ScriptWatch = { owner: string; log: (line: string) => void; end: () => void };
 
 export type Point = { x: number; y: number };
 

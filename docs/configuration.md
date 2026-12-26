@@ -107,6 +107,25 @@ that loopback address. `POST /open` with `{"url": "…"}` launches Chrome when i
 a tab left to you; when Chrome already runs it opens nothing and answers `{"launched":false,"running":true}`.
 `pounce open` uses it and then hands the URL to the running Chrome.
 
+## Sessions
+
+Clients connect with MCP protocol version 2025-11-25: `initialize` answers with an `Mcp-Session-Id`, and every tab
+belongs to the session that opened it.
+
+| What happens                  | What becomes of the session, its tabs and its scripts                                                                             |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| the tool `close_session_tabs` | its tabs are closed, also one that asks before leaving, and its scripts on them are stopped; the session stays                    |
+| `DELETE /mcp`                 | the same, and the session is over when the answer comes; a tab a call or a script of it opens later is closed when that work ends |
+| the connection breaks         | nothing; the client goes on with the same session id                                                                              |
+| 12 hours without a request    | the session is dropped; its tabs are `orphaned`, free for any session, and closed after 30 idle minutes                           |
+
+Every request counts, a `ping` too. A script that runs on no tab of the session goes on after `DELETE` and is listed as
+orphaned. Tabs of other sessions, tabs you opened and those that belong to nobody are never closed with a session.
+
+`close_session_tabs` takes no arguments and answers one line per closed tab with title and address, or nothing when none
+was open. It has `com.cemalturkcan.turp/ends-session: true` in its `_meta`, by which a client that manages several jobs
+finds the tool that ends the work of a session.
+
 ## Logs
 
 The daemon writes JSON Lines to `<data dir>/logs/daemon-YYYY-MM-DD.jsonl`, one file per local day, and deletes files

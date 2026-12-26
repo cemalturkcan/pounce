@@ -41,6 +41,11 @@ const initializeMessage = z.object({ method: z.literal("initialize") });
 
 type OpenBrowser = (url: string | undefined) => Promise<{ readonly [key: string]: JsonValue }>;
 
+type SessionEnds = {
+  deleted: (sessionId: string) => Promise<number>;
+  lost: (sessionId: string) => number;
+};
+
 type Session = {
   transport: WebStandardStreamableHTTPServerTransport;
   lastSeen: number;
@@ -194,22 +199,29 @@ export async function startDaemon(
   config: Config,
   createServer: () => McpServer,
   onShutdown: () => Promise<void>,
-  onSessionEnd: (sessionId: string) => number | void = () => undefined,
+  sessionEnds: SessionEnds,
   log: Logger | undefined = activeLogger(),
   openBrowser?: OpenBrowser,
 ) {
   const sessions = new Map<string, Session>();
-  const endSession = (sessionId: string | undefined, reason: string) => {
-    if (!sessionId) return;
-    const known = sessions.delete(sessionId);
-    const orphaned = onSessionEnd(sessionId);
-    if (known)
-      logEvent(reason === "idle" ? "session_sweep" : "session_close", {
-        session: sessionId,
-        reason,
-        orphanedTabs: orphaned || undefined,
-        open: sessions.size,
-      });
+  const deleteSession = async (sessionId: string) => {
+    sessions.delete(sessionId);
+    const closed = await sessionEnds.deleted(sessionId);
+    logEvent("session_close", {
+      session: sessionId,
+      reason: "client",
+      closedTabs: closed || undefined,
+      open: sessions.size,
+    });
+  };
+  const loseSession = (sessionId: string | undefined, reason: "idle" | "transport closed") => {
+    if (!sessionId || !sessions.delete(sessionId)) return;
+    logEvent(reason === "idle" ? "session_sweep" : "session_close", {
+      session: sessionId,
+      reason,
+      orphanedTabs: sessionEnds.lost(sessionId) || undefined,
+      open: sessions.size,
+    });
   };
 
   async function openSession() {
@@ -219,10 +231,10 @@ export async function startDaemon(
         sessions.set(sessionId, { transport, lastSeen: Date.now() });
         logEvent("session_open", { session: sessionId, open: sessions.size });
       },
-      onsessionclosed: (sessionId) => endSession(sessionId, "client"),
+      onsessionclosed: deleteSession,
     });
     Object.assign(transport, {
-      onclose: () => endSession(transport.sessionId, "transport closed"),
+      onclose: () => loseSession(transport.sessionId, "transport closed"),
       onerror: (error: Error) => {
         writeStderr(`pounce transport error: ${error.message}`);
         logEvent("transport_error", { session: transport.sessionId, error: error.message }, "warn");
@@ -345,7 +357,7 @@ export async function startDaemon(
     const cutoff = Date.now() - IDLE_SESSION_MS;
     for (const [sessionId, session] of sessions) {
       if (session.lastSeen < cutoff) {
-        endSession(sessionId, "idle");
+        loseSession(sessionId, "idle");
         void session.transport.close().catch(() => undefined);
       }
     }

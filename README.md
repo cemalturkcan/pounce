@@ -49,7 +49,7 @@ Optional: `ffmpeg` for `recording`, `gopass` for stored credentials.
 
 ## What agents get
 
-28 tools. The core loop is `navigate` to open a tab, `snapshot` or `read_page` to look, then `click`, `fill`,
+29 tools. The core loop is `navigate` to open a tab, `snapshot` or `read_page` to look, then `click`, `fill`,
 `press`, `hover`, `drag` or `scroll` with refs from that look. Every action reports whether the page navigated,
 changed or did not react, and any dialog, download, new tab or CAPTCHA it caused. Beyond that: `run_script` for
 server-side Playwright scripts and background jobs, `save_pages` and `ask_pages` for many pages at once,

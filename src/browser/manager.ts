@@ -81,7 +81,7 @@ export class BrowserManager {
   private browserSession?: Promise<CDPSession>;
   private context?: BrowserContext;
   private readonly tabs = new Map<string, Tab>();
-  private readonly endedOwners = new Set<string>();
+  private readonly endedOwners = new Map<string, () => void>();
   private readonly workingOwners = new Map<string, number>();
   private readonly byPage = new WeakMap<object, Tab>();
   private readonly history: TabHistory;
@@ -455,12 +455,17 @@ export class BrowserManager {
   }
 
   async openTab(owner: string) {
-    const context = await this.ensureContext();
-    const blank = await this.claimBlankTab(this.listTabs(), owner);
-    const tab = blank ?? (await this.openBehind(context, owner));
-    tab.owner = owner;
-    tab.lastSeenUrl = undefined;
-    return tab;
+    const endWork = this.beginWork(owner);
+    try {
+      const context = await this.ensureContext();
+      const blank = await this.claimBlankTab(this.listTabs(), owner);
+      const tab = blank ?? (await this.openBehind(context, owner));
+      tab.owner = owner;
+      tab.lastSeenUrl = undefined;
+      return tab;
+    } finally {
+      endWork();
+    }
   }
 
   private async openBehind(context: BrowserContext, owner: string) {
@@ -616,24 +621,51 @@ export class BrowserManager {
         return;
       }
       this.workingOwners.delete(owner);
-      if (this.endedOwners.delete(owner)) this.orphanOwnedTabs(owner);
+      const release = this.endedOwners.get(owner);
+      this.endedOwners.delete(owner);
+      release?.();
     };
   }
 
-  orphanTabsOf(owner: string) {
-    if (this.workingOwners.has(owner)) this.endedOwners.add(owner);
-    return this.orphanOwnedTabs(owner);
+  tabsOf(owner: string) {
+    return this.listTabs().filter((tab) => tab.owner === owner);
   }
 
-  private orphanOwnedTabs(owner: string) {
-    let count = 0;
-    for (const tab of this.tabs.values()) {
-      if (tab.owner !== owner) continue;
-      tab.owner = ORPHANED_OWNER;
-      tab.orphanedAt = Date.now();
-      count += 1;
-    }
-    return count;
+  orphanTabsOf(owner: string) {
+    const orphan = () => {
+      const owned = this.tabsOf(owner);
+      for (const tab of owned) orphanTab(tab);
+      return owned.length;
+    };
+    if (this.workingOwners.has(owner)) this.endedOwners.set(owner, orphan);
+    return orphan();
+  }
+
+  async endTabsOf(owner: string) {
+    const end = async () => {
+      const outcomes = await this.closeTabsOf(owner);
+      for (const { tab, failure } of outcomes) if (failure !== undefined) orphanTab(tab);
+      return outcomes.filter(({ failure }) => failure === undefined).length;
+    };
+    if (this.workingOwners.has(owner)) this.endedOwners.set(owner, () => void end());
+    return end();
+  }
+
+  closeTabsOf(owner: string) {
+    const owned = this.tabsOf(owner);
+    for (const script of owned.flatMap((tab) => [...(tab.scripts ?? [])]))
+      if (script.owner === owner) script.end();
+    return inSequence(owned, async (tab) => {
+      try {
+        if (!tab.page.isClosed()) await this.closeTab(tab.id);
+      } catch (cause) {
+        if (!tab.page.isClosed()) {
+          logEvent("session_tab_close_failed", { tab: tab.id, error: messageOf(cause) }, "warn");
+          return { tab, failure: messageOf(cause) };
+        }
+      }
+      return { tab, failure: undefined };
+    });
   }
 
   async closeIdleOrphans(now = Date.now()) {
@@ -843,6 +875,11 @@ async function placesOf(
     shownFor: (identity: RefIdentity) => (identity.frameRef ? frames.get(identity.frameRef) : main),
     inside: (ref: string) => frames.get(ref)?.place,
   };
+}
+
+function orphanTab(tab: Tab) {
+  tab.owner = ORPHANED_OWNER;
+  tab.orphanedAt = Date.now();
 }
 
 function isBlankForAnyone(tab: Tab) {

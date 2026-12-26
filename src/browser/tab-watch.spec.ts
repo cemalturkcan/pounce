@@ -25,7 +25,7 @@ test("a download while a script drives an unclaimed tab belongs to the agent", (
   expect(
     isUserDownload({
       ...idleUserTab,
-      scripts: new Set([{ owner: "session-1", log: () => undefined }]),
+      scripts: new Set([{ owner: "session-1", log: () => undefined, end: () => undefined }]),
     }),
   ).toBe(false);
 });

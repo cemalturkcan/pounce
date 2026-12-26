@@ -106,7 +106,7 @@ test("acting on a tab of another live session is allowed and noted at the start 
   await stopDaemon(daemon);
 });
 
-test("a tab a navigate call opens while its session ends is orphaned when the call ends", async () => {
+test("a tab a navigate call opens while its session ends is closed when the call ends", async () => {
   const daemon = await startDaemon(path.join(workDir, "ending"));
   const transport = new StreamableHTTPClientTransport(daemon.endpoint);
   const ending = new Client({ name: "daemon-tabs-e2e", version: "0" });
@@ -121,8 +121,7 @@ test("a tab a navigate call opens while its session ends is orphaned when the ca
   const opened = tabLines(await ok(other, "tabs")).filter((line) =>
     line.includes(`${fixture.url}/doc`),
   );
-  expect(opened).toHaveLength(1);
-  expect(opened[0]).toMatch(/^t\d+ \[orphaned\]/);
+  expect(opened).toEqual([]);
   await stopDaemon(daemon);
 });
 

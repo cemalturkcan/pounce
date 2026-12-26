@@ -150,9 +150,15 @@ async function main() {
         deps.jobs.cancelAll();
         await Promise.allSettled([deps.manager.shutdown(), settleClaudeRefreshes()]);
       },
-      (sessionId) => {
-        deps.jobs.orphanJobsOf(sessionId);
-        return deps.manager.orphanTabsOf(sessionId);
+      {
+        deleted: (sessionId) => {
+          deps.jobs.orphanJobsOf(sessionId);
+          return deps.manager.endTabsOf(sessionId);
+        },
+        lost: (sessionId) => {
+          deps.jobs.orphanJobsOf(sessionId);
+          return deps.manager.orphanTabsOf(sessionId);
+        },
       },
       deps.log,
       (url) => deps.manager.openForUser(url === undefined ? undefined : normalizeUrl(url)),

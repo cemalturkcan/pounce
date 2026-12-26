@@ -103,7 +103,15 @@ export async function runScript(
     logs.push(line);
     options.onLog?.(line);
   };
-  const watch: ScriptWatch = { owner, log };
+  const watch: ScriptWatch = {
+    owner,
+    log,
+    end: () =>
+      void host.halt({
+        reason: "cancelled",
+        message: "The script was stopped because its session's tabs were closed.",
+      }),
+  };
   let finished = false;
   const keepRendering = (target: Tab) => {
     if (!finished && !rendering.has(target)) rendering.set(target, manager.holdRendering(target));

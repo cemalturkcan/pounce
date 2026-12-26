@@ -59,6 +59,13 @@ function ok(session: Session, name: string, args: ToolArgs = {}) {
   return okTool(session.client, name, args);
 }
 
+function closedTab(session: Session, tab: string) {
+  return repeatUntil(
+    async () => ((await ok(session, "tabs")).includes(`${tab} [`) ? undefined : true),
+    { delayMs: () => 100, giveUp: (made) => made >= 30 },
+  );
+}
+
 async function jobStatusMatching(session: Session, id: string, pattern: RegExp) {
   let status = "";
   await repeatUntil(
@@ -225,35 +232,6 @@ describe("the daemon survives failures that used to be unhandled rejections", ()
   });
 });
 
-test("tabs of an ended session become orphaned and claimable", async () => {
-  const first = await connect();
-  const tab = /Opened (t\d+)/.exec(await ok(first, "navigate", { url: fixture.url }))?.[1] ?? "";
-  const second = await connect();
-  expect(await ok(second, "tabs")).toMatch(new RegExp(`${tab} \\[other client\\]`));
-  await first.transport.terminateSession();
-  await sleep(200);
-  expect(await ok(second, "tabs")).toMatch(new RegExp(`${tab} \\[orphaned\\]`));
-  await ok(second, "snapshot", { tab });
-  expect(await ok(second, "tabs")).toMatch(new RegExp(`${tab} \\[yours\\]`));
-  await ok(second, "tabs", { close: [tab] });
-  await assertAlive();
-});
-
-test("a tab a background job opens after its session ended is orphaned when the job ends", async () => {
-  const first = await connect();
-  const started = await ok(first, "run_script", {
-    background: true,
-    code: `await sleep(1000); const opened = await openTab(${JSON.stringify(`${fixture.url}/doc`)}); log("opened " + tabId(opened));`,
-  });
-  const id = /background job (j\d+)/.exec(started)?.[1] ?? "";
-  await first.transport.terminateSession();
-  const second = await connect();
-  const status = await jobStatusMatching(second, id, / done /);
-  const tab = /opened (t\d+)/.exec(status)?.[1] ?? "";
-  expect(await ok(second, "tabs")).toMatch(new RegExp(`${tab} \\[orphaned\\]`));
-  await assertAlive();
-});
-
 test("a tab a background job opens after its session ended stays the session's until its last job ends", async () => {
   const first = await connect();
   const short = await ok(first, "run_script", {
@@ -274,7 +252,7 @@ test("a tab a background job opens after its session ended stays the session's u
   expect(running).toMatch(/ running /);
   expect(await ok(second, "tabs")).toMatch(new RegExp(`${tab} \\[other client\\]`));
   await jobStatusMatching(second, longId, / done /);
-  expect(await ok(second, "tabs")).toMatch(new RegExp(`${tab} \\[orphaned\\]`));
+  expect(await closedTab(second, tab)).toBe(true);
   await assertAlive();
 });
 

@@ -4,7 +4,7 @@ import type { z } from "zod";
 import type { ToolCallExtra, ToolCallResult } from "../shared/tool-call.ts";
 import { registerActionTools } from "./actions.ts";
 import { registerAskTools } from "./ask.ts";
-import type { ToolArguments, ToolDeps, ToolFields } from "./common.ts";
+import type { ToolArguments, ToolDeps, ToolFields, ToolMeta } from "./common.ts";
 import { registerDataTools } from "./data.ts";
 import { registerLogsTool } from "./logs.ts";
 import { registerNetworkTools } from "./network.ts";
@@ -36,6 +36,7 @@ export type RecordedTool = {
     description?: string;
     inputSchema: z.ZodObject<ToolFields>;
     annotations?: ToolAnnotations;
+    _meta?: ToolMeta;
   };
   callback: (input: ToolArguments, extra: ToolCallExtra) => Promise<ToolCallResult>;
 };

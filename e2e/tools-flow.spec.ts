@@ -14,7 +14,7 @@ const propertiesSchema = z.record(z.string(), z.object({ description: z.string()
 
 test("every tool and parameter is described", async () => {
   const { tools } = await mcp.client.listTools();
-  expect(tools.length).toBe(28);
+  expect(tools.length).toBe(29);
   for (const tool of tools) {
     expect((tool.description ?? "").length).toBeGreaterThanOrEqual(60);
     const properties = propertiesSchema.parse(tool.inputSchema.properties ?? {});

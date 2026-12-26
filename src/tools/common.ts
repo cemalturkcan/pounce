@@ -51,6 +51,8 @@ type StructuredOutput<Output extends ToolFields> = {
   data: z.infer<z.ZodObject<Output>>;
 };
 
+export type ToolMeta = Record<string, string | number | boolean>;
+
 type ToolSpec<Fields extends ToolFields, Output extends ToolFields | undefined> = {
   name: string;
   title: string;
@@ -60,6 +62,7 @@ type ToolSpec<Fields extends ToolFields, Output extends ToolFields | undefined> 
   payload?: Output extends ToolFields ? (keyof Output & string)[] : never;
   readOnly?: boolean;
   destructive?: boolean;
+  meta?: ToolMeta;
   runsWithDialog?: boolean;
   racesDialogs?: boolean;
   handler: (
@@ -228,6 +231,7 @@ export function defineTool<
         idempotentHint: false,
         openWorldHint: true,
       },
+      _meta: spec.meta,
     },
     async (input, extra) => {
       const requestId = newRequestId();

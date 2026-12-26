@@ -523,6 +523,14 @@ describe("review regressions", () => {
     await ok("tabs", { close: [kept] });
   });
 
+  test("an orphaned tab belongs to the session that uses it next", async () => {
+    const tab = openedTab(await ok("navigate", { url: fixture().url }));
+    mcp.deps.manager.orphanTabsOf("stdio");
+    await ok("snapshot", { tab });
+    expect(await ok("tabs")).toMatch(new RegExp(`^${tab} \\[yours\\]`, "m"));
+    await ok("tabs", { close: [tab] });
+  });
+
   test("a session whose tabs were orphaned while it was idle keeps the tab its later job opens", async () => {
     mcp.deps.manager.orphanTabsOf("stdio");
     const started = await ok("run_script", {
