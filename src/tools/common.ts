@@ -398,9 +398,11 @@ export async function clipToFile(
   text: string,
   maxChars: number,
 ) {
-  const clipped = clipHeadTail(text, maxChars);
-  if (!clipped.truncated) return { text, preview: text, totalChars: text.length, file: undefined };
-  const file = await store.write(kind, store.uniqueName(label, "txt"), text);
+  const shown = store.redact(text);
+  const clipped = clipHeadTail(shown, maxChars);
+  if (!clipped.truncated)
+    return { text: shown, preview: shown, totalChars: shown.length, file: undefined };
+  const file = await store.write(kind, store.uniqueName(label, "txt"), shown);
   return {
     text: `${clipped.text}\n[truncated: ${clipped.totalChars} chars total. Full output saved to ${file}.]`,
     preview: clipped.text,

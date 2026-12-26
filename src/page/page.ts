@@ -481,7 +481,7 @@ export async function renderSnapshot(
   options: SnapshotOptions,
 ) {
   await settleFreshPage(tab);
-  const full = await rawSnapshot(manager, tab, options);
+  const full = store.redact(await rawSnapshot(manager, tab, options));
   const view =
     options.target || options.scope === "full"
       ? { text: full, notes: [] }

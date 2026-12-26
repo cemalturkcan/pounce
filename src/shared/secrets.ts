@@ -139,3 +139,84 @@ export function registerSecret(
   if (field === "username") return;
   redactor.register(`${name}:${field}`, value, field === "otp" ? OTP_MASK_MS : undefined);
 }
+
+const SHORT_VALUE = 4;
+const CARD_DIGITS = 12;
+const OWN_MARK = String.raw`(?<!\[(?:ref|box|level)=[^\]\n]*)`;
+const NUMBER_START = String.raw`(?<!\d|\d\.)`;
+const NUMBER_END = String.raw`(?!\d|\.\d)`;
+
+const escaped = (text: string) => text.replace(/[\\^$.*+?()[\]{}|/]/g, String.raw`\$&`);
+
+const quotedPrintable = (text: string) =>
+  [...Buffer.from(text, "utf8")]
+    .map((byte) =>
+      byte < 32 || byte > 126 || byte === 61
+        ? `=${byte.toString(16).toUpperCase().padStart(2, "0")}`
+        : String.fromCharCode(byte),
+    )
+    .join("");
+
+export function writtenForms(value: string) {
+  const uri = encodeURIComponent(value);
+  const markup = value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const attribute = markup.replace(/"/g, "&quot;");
+  return new Set([
+    value,
+    JSON.stringify(value).slice(1, -1),
+    uri,
+    uri.replace(/%20/g, "+"),
+    new URLSearchParams([["", value]]).toString().slice(1),
+    encodeURI(value),
+    markup,
+    attribute,
+    attribute.replace(/'/g, "&#39;"),
+    ...[value, markup, attribute].map(quotedPrintable),
+  ]);
+}
+
+const numbered = (body: string) => OWN_MARK + NUMBER_START + body + NUMBER_END;
+
+function edge(char: string | undefined, digit: string, letter: string) {
+  if (/\d/.test(char ?? "")) return digit;
+  return /\p{L}/u.test(char ?? "") ? letter : "";
+}
+
+function formPattern(form: string) {
+  const digits = form.replace(/[ -]/g, "");
+  if (/^\d+$/.test(digits))
+    return numbered(
+      digits.length < CARD_DIGITS ? escaped(form) : [...digits].join(String.raw`[\s-]?`),
+    );
+  if (form.length >= SHORT_VALUE) return escaped(form);
+  const chars = [...form];
+  return [
+    OWN_MARK,
+    edge(chars[0], NUMBER_START, String.raw`(?<!\p{L})`),
+    escaped(form),
+    edge(chars.at(-1), NUMBER_END, String.raw`(?!\p{L})`),
+  ].join("");
+}
+
+function codePattern(code: string) {
+  return numbered([...code].map(escaped).join(String.raw`[^\p{L}\p{N}]{0,24}`));
+}
+
+function boxPattern(chars: string[]) {
+  const line = String.raw`(?<=(?:^|\n)[ +-]*'?textbox\b[^\n]*: ["']?)`;
+  return `${line}(?:${chars.map(escaped).join("|")})${String.raw`(?=["']*(?:\n|$| —))`}`;
+}
+
+export type TypedValues = { values: string[]; codes: string[]; boxes: string[] };
+
+export function typedPattern({ values, codes, boxes }: TypedValues) {
+  const forms = new Set<string>();
+  for (const value of [...values, ...codes.filter((code) => code.length > 1)])
+    if (value.trim()) for (const form of writtenForms(value)) forms.add(form);
+  const chars = [...new Set(boxes)].filter((char) => char.trim());
+  return [
+    ...codes.filter((code) => code.length > 2).map(codePattern),
+    ...[...forms].toSorted((left, right) => right.length - left.length).map(formPattern),
+    ...(chars.length ? [boxPattern(chars)] : []),
+  ].join("|");
+}

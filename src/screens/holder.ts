@@ -89,6 +89,10 @@ export async function stopAgents(tab: Tab, signal?: AbortSignal) {
   await unlessDialog(tab, releaseInput(tab));
 }
 
+export async function agentsDone(tab: Tab) {
+  await Promise.all([...(active.get(tab) ?? [])].map((work) => work.done));
+}
+
 const taking = new WeakMap<Tab, AbortController>();
 const leaders = new WeakMap<object, Tab>();
 
@@ -102,6 +106,7 @@ async function give({ manager, screens }: ScreenContext, tab: Tab) {
   if (screen.holder.state === "held") {
     await unlessDialog(tab, releaseInput(tab));
     await unfit(screens, tab);
+    await unlessDialog(tab, screens.covers.cover(tab));
     await Promise.all([tab.page.clearConsoleMessages(), tab.page.clearPageErrors()]);
     tab.loads += 1;
     const current = tab.documents.find((document) => document.id === tab.currentDocument);
@@ -181,6 +186,7 @@ export async function holder(
     for (const other of followers(context, tab)) {
       if (!other.screen) continue;
       other.screen.holder = other === tab ? confirmed : screens.hold();
+      void screens.covers.uncover(other).catch(() => undefined);
       screens.changed(other);
     }
     return { message: { kind: "done", to: "take", id, hold: confirmed.hold } };

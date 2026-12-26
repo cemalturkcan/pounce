@@ -218,3 +218,46 @@ describe("times shown to the agent", () => {
     expect(await inTimeZone("America/New_York", () => localClock(moment))).toBe("16:20:31-05:00");
   });
 });
+
+const typed = (value: string) => ({ values: [value], codes: [], boxes: [] });
+
+test("a covered number leaves JSON readable", () => {
+  const redactor = new Redactor();
+  redactor.cover("t1", typed("417"));
+  expect(JSON.parse(redactor.redact('{"code": 417, "text": "is 417, yes"}'))).toStrictEqual({
+    code: null,
+    text: "is <covered>, yes",
+  });
+});
+
+test("a typed value is covered as a number and a key of page data, not in the server's own counts", () => {
+  const redactor = new Redactor();
+  redactor.cover("t1", typed("417"));
+  expect(redactor.redactFields({ value: { 417: [417, 5] }, totalChars: 417 })).toStrictEqual({
+    value: { "<covered>": ["<covered>", 5] },
+    totalChars: 417,
+  });
+});
+
+test("a raw file keeps named secrets and never what the owner typed", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "web-agent-store-"));
+  try {
+    const redactor = new Redactor();
+    redactor.register("site:password", "pw-secret-9");
+    redactor.cover("t1", typed("q7Z"));
+    const file = await new OutputStore(root, redactor).write("har", "a.har", "pw-secret-9 q7Z", {
+      raw: true,
+    });
+    expect(await readFile(file, "utf8")).toBe("pw-secret-9 <covered>");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("the values of a tab are forgotten with it, those of others stay", () => {
+  const redactor = new Redactor();
+  redactor.cover("t1", typed("q7Z"));
+  redactor.cover("t2", typed("W0m"));
+  redactor.cover("t1");
+  expect(redactor.redact("q7Z W0m")).toBe("q7Z <covered>");
+});

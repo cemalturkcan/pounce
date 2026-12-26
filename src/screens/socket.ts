@@ -114,7 +114,7 @@ class Requests {
   queue(context: ScreenContext, request: Request, views: Map<number, Promise<void>>) {
     const item: Queued = { context, request };
     if ("view" in request) Object.assign(item, orderView(views, request.view));
-    if (!("tab" in request)) return void run(item);
+    if (!("tab" in request) || request.kind === "expect") return void run(item);
     const key = request.tab;
     const line = this.pending.get(key);
     if (line) {
@@ -266,9 +266,15 @@ export async function startScreens(
   const listeners = new Set<Send>();
   const sockets = new Set<Socket>();
   const requests = new Requests();
-  const screens = new ScreenTabs(file, hasSession, (message, bytes) => {
-    for (const send of listeners) send(message, bytes);
-  });
+  const screens = new ScreenTabs(
+    file,
+    hasSession,
+    (message, bytes) => {
+      for (const send of listeners) send(message, bytes);
+    },
+    manager.redactor,
+  );
+  screens.watched = () => listeners.size > 0;
   const server = createServer((socket) => {
     sockets.add(socket);
     socket.once("close", () => sockets.delete(socket));

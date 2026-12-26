@@ -2,6 +2,7 @@ import { mkdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { inSequence } from "./async.ts";
 import { listDir } from "./files.ts";
+import { typedPattern, type TypedValues } from "./secrets.ts";
 
 const RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const MIN_SECRET_LENGTH = 4;
@@ -37,11 +38,27 @@ function isText(value: StructuredValue): value is string {
   return typeof value === "string";
 }
 
+function isNumber(value: StructuredValue): value is number {
+  return typeof value === "number";
+}
+
 function isFields(value: StructuredValue): value is StructuredFields {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+const COVERED = "<covered>";
+const PAGE_DATA = "value";
+
+function standsAlone(text: string, start: number, end: number) {
+  return (
+    /[:,[]\s*$/.test(text.slice(Math.max(0, start - 40), start)) &&
+    /^\s*[,}\]]/.test(text.slice(end, end + 40))
+  );
+}
+
 export class Redactor {
+  private readonly typed = new Map<string, TypedValues>();
+  private covers?: RegExp;
   private readonly secrets = new Map<string, MaskedValue>();
   private readonly now: () => number;
 
@@ -55,6 +72,26 @@ export class Redactor {
     for (const variant of secretVariants(value)) this.secrets.set(variant, { name, expiresAt });
   }
 
+  cover(tab: string, typed?: TypedValues) {
+    if (typed) this.typed.set(tab, typed);
+    else this.typed.delete(tab);
+    const all = [...this.typed.values()];
+    const pattern = typedPattern({
+      values: all.flatMap(({ values }) => values),
+      codes: all.flatMap(({ codes }) => codes),
+      boxes: all.flatMap(({ boxes }) => boxes),
+    });
+    this.covers = pattern ? new RegExp(pattern, "gu") : undefined;
+  }
+
+  coverTyped(text: string) {
+    if (!this.covers) return text;
+    const json = /^\s*[[{]/.test(text);
+    return text.replace(this.covers, (found, at: number) =>
+      json && /^\d+$/.test(found) && standsAlone(text, at, at + found.length) ? "null" : COVERED,
+    );
+  }
+
   redact(text: string) {
     const now = this.now();
     let result = text;
@@ -66,13 +103,40 @@ export class Redactor {
       }
       result = result.split(value).join(`<secret:${masked.name}>`);
     }
-    return result;
+    return this.coverTyped(result);
   }
 
   redactFields(fields: StructuredFields): StructuredFields {
     return Object.fromEntries(
-      Object.entries(fields).map(([key, value]) => [key, this.redactValue(value)]),
+      Object.entries(fields).map(([key, value]) => [
+        key,
+        key === PAGE_DATA ? this.redactPageData(value) : this.redactValue(value),
+      ]),
     );
+  }
+
+  private redactPageData(value: StructuredValue): StructuredValue {
+    if (isNumber(value)) {
+      const text = String(value);
+      const redacted = this.coverTyped(text);
+      return redacted === text ? value : redacted;
+    }
+    if (Array.isArray(value))
+      return this.isCode(value)
+        ? value.map(() => COVERED)
+        : value.map((item) => this.redactPageData(item));
+    if (isFields(value))
+      return Object.fromEntries(
+        Object.entries(value).map(([key, item]) => [this.redact(key), this.redactPageData(item)]),
+      );
+    return this.redactValue(value);
+  }
+
+  private isCode(items: StructuredValue[]) {
+    if (!items.every((item) => (isText(item) || isNumber(item)) && String(item).length <= 1))
+      return false;
+    const text = JSON.stringify(items);
+    return this.coverTyped(text) !== text;
   }
 
   private redactValue(value: StructuredValue): StructuredValue {
@@ -154,9 +218,11 @@ export class OutputStore {
   async write(kind: string, name: string, content: string | Buffer, options: WriteOptions = {}) {
     const filePath = await this.filePath(kind, name);
     const body =
-      !Buffer.isBuffer(content) && !options.raw && this.redactor
-        ? this.redactor.redact(content)
-        : content;
+      Buffer.isBuffer(content) || !this.redactor
+        ? content
+        : options.raw
+          ? this.redactor.coverTyped(content)
+          : this.redactor.redact(content);
     await writeFile(filePath, body);
     return filePath;
   }

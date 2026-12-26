@@ -33,7 +33,7 @@ import { shownUrl, slugify, type OutputStore } from "../shared/output.ts";
 import { waitForContent } from "./settle.ts";
 import { registrableDomain } from "./sites.ts";
 import { pageLinks, pageText, pageTitle, rawSnapshot } from "./page.ts";
-import { PAGE_FILE_FORMATS, pageFile } from "./save-page.ts";
+import { PAGE_FILE_FORMATS, pageFile, redactMhtml } from "./save-page.ts";
 import { namedStatus, type Tab } from "../browser/tab.ts";
 import { dialogBlocked, raceDialog } from "../browser/dialogs.ts";
 import { type Challenge, probeLanding, settleChallenge, standsInForPage } from "./checks.ts";
@@ -422,18 +422,14 @@ async function saveParts(
 
   if (input.include.includes("text")) {
     const text = await pageText(page, input.scope);
-    result.chars = text.length;
-    result.preview = text.slice(0, input.previewChars).replace(/\s+/g, " ");
+    keepText(result, text, input);
     const header = `URL: ${result.finalUrl}\nTitle: ${result.title ?? ""}\nStatus: ${result.status ?? ""}\n\n`;
     await writeText(path.join(dir, `${base}.txt`), header + text, input);
     result.files.push(`${base}.txt`);
   }
   if (input.include.includes("markdown")) {
     const markdown = await pageMarkdown(page, input.scope);
-    if (result.chars === undefined) {
-      result.chars = markdown.length;
-      result.preview = markdown.slice(0, input.previewChars).replace(/\s+/g, " ");
-    }
+    if (result.chars === undefined) keepText(result, markdown, input);
     const header = `<!-- URL: ${result.finalUrl} · Status: ${result.status ?? ""} -->\n# ${result.title ?? ""}\n\n`;
     await writeText(path.join(dir, `${base}.md`), header + markdown, input);
     result.files.push(`${base}.md`);
@@ -483,7 +479,9 @@ async function saveParts(
       const file = path.join(dir, `${base}.${format}`);
       await (Buffer.isBuffer(content)
         ? writeBytes(file, content, input)
-        : writeText(file, content, input));
+        : format === "mhtml" && input.redact
+          ? writeText(file, redactMhtml(content, input.redact), { ...input, redact: undefined })
+          : writeText(file, content, input));
       result.files.push(`${base}.${format}`);
     },
   );
@@ -529,9 +527,9 @@ async function autoScroll(page: Tab["page"], scroll: ScrollInput): Promise<Scrol
   return scrollFrom(page, scroll, 1, await probe(page.evaluate(pageHeight)));
 }
 
-function keepText(result: CollectedPage, text: string, previewChars: number) {
+function keepText(result: CollectedPage, text: string, { previewChars, redact }: SaveInput) {
   result.chars = text.length;
-  result.preview = text.slice(0, previewChars).replace(/\s+/g, " ");
+  result.preview = (redact ? redact(text) : text).slice(0, previewChars).replace(/\s+/g, " ");
 }
 
 async function saveBody(
@@ -548,7 +546,7 @@ async function saveBody(
   if (isTextKind(type.kind)) await writeText(path.join(dir, raw), body.toString("utf8"), input);
   else await writeBytes(path.join(dir, raw), body, input);
   result.files.push(raw);
-  if (isTextKind(type.kind)) keepText(result, body.toString("utf8"), input.previewChars);
+  if (isTextKind(type.kind)) keepText(result, body.toString("utf8"), input);
   if (type.kind !== "pdf") return;
   const extracted = await extractPdfText(path.join(dir, raw));
   if (extracted.text === undefined) {
@@ -557,7 +555,7 @@ async function saveBody(
   }
   await writeText(path.join(dir, `${base}.txt`), extracted.text, input);
   result.files.push(`${base}.txt`);
-  keepText(result, extracted.text, input.previewChars);
+  keepText(result, extracted.text, input);
 }
 
 export function serializedOpener(manager: BrowserManager, owner: string) {

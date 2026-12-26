@@ -437,7 +437,7 @@ export function registerScriptTools(server: McpServer, deps: ToolDeps) {
           [returned, ...rest].join("\n"),
           maxChars,
         );
-        const value = clipHeadTail(result.returned, maxChars);
+        const value = clipHeadTail(store.redact(result.returned), maxChars);
         return {
           text: clipped.text,
           structuredText: returnedSentence(kind, value.totalChars),

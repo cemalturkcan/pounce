@@ -243,6 +243,36 @@ An address holds when the page has the same origin and its path is the same or l
 the address names it. A text holds when the page shows it, in a frame too. What holds already is told at once. `happened`
 comes once, and the question is forgotten with it. `expect` for a secret tab is `secret`.
 
+- **Filled:** Each value named after `?` has to be there; others may stand beside it, in any order. What follows `#` counts only
+  when it is named too. A text is found whatever its case, and not while it is hidden. What is no address is `invalid`.
+- **Filled:** `expect` does not wait behind a `take` of its tab. For a question that is expected already the new one replaces the
+  old. `happened` goes to the connection that asked, whoever has the tab, and never comes after the `done` of `forget`. An
+  expectation ends with its tab, without a word.
+- **Filled:** While a program is connected, the tool `handoff` brings no window forward, notifies nobody and does not wait. It
+  answers at once with the tab, what is needed and when it is done, and the agent asks its owner with that. Without such a
+  program it works as before.
+
+### What stays covered
+
+What the owner typed into a password, card or code field while they had the tab leaves pounce in no text and no picture once
+the tab is given back, however short it is. In a text `<covered>` stands in its place, in a picture a grey area.
+
+- **Filled:** Such a field is one of type `password`, also after the page turned it into plain text; one whose `autocomplete` is a
+  password, a code or a card; one whose name, label or placeholder says so in English, Turkish, German, French or Spanish; and
+  four or more boxes of one character. The same fields count for `typed` and `privateTyped`.
+- **Filled:** The page itself is covered before the agents have it, so screenshots, recordings, prints and the pictures of a
+  `watch` all show the cover. The next `take` uncovers it for the owner. A copy of the value elsewhere in that document, as
+  text or in a field put in the place of the first one, is covered too. In a picture of another document, such as the next page
+  or another frame, a copy in the text stays readable, as does one that is drawn or cut into pieces; texts cover it.
+- **Filled:** In texts the value is covered in tool results, logs, saved files, requests to models, and `title` and `address` of a
+  tab, for all sessions: as it is, with the spaces or dashes of a card number, and as JSON, HTML and addresses write it. A
+  number, and a value under four characters, is covered where it stands by itself: `417` in `cvv=417`, not in `4170`. The
+  references of a snapshot stay as they are. In a file with JSON a bare number becomes `null`.
+- **Filled:** The values are held in memory until a minute after the tab has closed and its last action has ended, because a
+  request or a script can still hold them when the page no longer does. They are written nowhere.
+- **Filled:** A field that an agent empties or fills anew is its own from then on.
+- Not covered: a value a script takes apart or encodes, a field in a closed shadow root, and binary files.
+
 ### A secret tab
 
 `secret` with `tab` closes the tab, and every tab its pages open from then on, for all tools, pictures of tools, recorders and

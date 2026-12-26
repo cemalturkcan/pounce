@@ -2,7 +2,9 @@ import { z } from "zod";
 import { parseJson } from "../shared/decode.ts";
 import { isDeepStrictEqual } from "node:util";
 import { Downloads } from "../browser/downloads.ts";
+import type { Redactor } from "../shared/output.ts";
 import { Asks } from "./asks.ts";
+import { Covers } from "./covers.ts";
 import { stopAgents } from "./holder.ts";
 import { checkAddress } from "../browser/browsers.ts";
 import type { BrowserManager } from "../browser/manager.ts";
@@ -23,20 +25,6 @@ const details = z.object({
 });
 
 function observeScreen(report: (text: string) => void) {
-  const typed = (event: Event) => {
-    if (!event.isTrusted) return;
-    const field = event.composedPath()[0];
-    if (!(field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement)) return;
-    if (
-      field.type === "password" ||
-      /(?:^|\s)(?:current-password|new-password|one-time-code|cc-[a-z-]+)(?:$|\s)/i.test(
-        field.autocomplete,
-      )
-    )
-      report("typed");
-  };
-  addEventListener("beforeinput", typed, true);
-  addEventListener("input", typed, true);
   if (window !== window.top) return;
   let previous: string | undefined;
   function update() {
@@ -65,13 +53,21 @@ export class ScreenTabs {
   readonly hasSession: (session: string) => boolean;
   readonly broadcast: Send;
   readonly asks: Asks;
+  readonly covers: Covers;
   readonly downloads: Downloads;
+  watched = () => false;
 
-  constructor(path: string, hasSession: (session: string) => boolean, broadcast: Send) {
+  constructor(
+    path: string,
+    hasSession: (session: string) => boolean,
+    broadcast: Send,
+    redactor: Redactor,
+  ) {
     this.path = path;
     this.hasSession = hasSession;
     this.broadcast = broadcast;
     this.asks = new Asks(broadcast);
+    this.covers = new Covers(redactor, (tab) => this.privateTyped(tab));
     this.downloads = new Downloads(broadcast);
   }
 
@@ -111,14 +107,6 @@ export class ScreenTabs {
     const name = "pounceScreen";
     session.on("Runtime.bindingCalled", (event) => {
       if (event.name !== name || !tab.screen) return;
-      if (event.payload === "typed") {
-        if (tab.screen.holder?.state === "held" && !tab.screen.privateTyped) {
-          tab.screen.privateTyped = true;
-          this.changed(tab);
-          this.broadcast({ kind: "typed", tab: tab.id, document: tab.screen.document });
-        }
-        return;
-      }
       const parsed = parseJson(event.payload, details);
       if (!parsed.success) return;
       const { title, width, height } = parsed.data;
@@ -133,6 +121,14 @@ export class ScreenTabs {
       source: `(${observeScreen.toString()})(${name})`,
       runImmediately: true,
     });
+    await this.covers.watch(tab, session);
+  }
+
+  private privateTyped(tab: Tab) {
+    if (!tab.screen || tab.screen.privateTyped) return;
+    tab.screen.privateTyped = true;
+    this.changed(tab);
+    this.broadcast({ kind: "typed", tab: tab.id, document: tab.screen.document });
   }
 
   async measure(tab: Tab) {
@@ -153,8 +149,8 @@ export class ScreenTabs {
       id: tab.id,
       session: tab.owner,
       browser: tab.browser,
-      title: tab.title ?? "",
-      address: tab.page.url(),
+      title: this.covers.redact(tab.title ?? ""),
+      address: this.covers.redact(tab.page.url()),
     };
     const previous = this.current.get(tab.id);
     if (isDeepStrictEqual(previous, state)) return;

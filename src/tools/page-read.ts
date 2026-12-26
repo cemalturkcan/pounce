@@ -300,7 +300,7 @@ export function registerPageReadTools(server: McpServer, deps: ToolDeps) {
       );
       if ("early" in read) return { text: read.early.note, data: { file: read.early.file } };
       const { text, frameText, body } = read;
-      const whole = frameText ? `${text}\n\n${frameText}` : text;
+      const whole = store.redact(frameText ? `${text}\n\n${frameText}` : text);
       const window = clipWindow(whole, input.offset ?? 0, maxChars);
       const part = window.start > 0 || window.hasMore;
       const file = part

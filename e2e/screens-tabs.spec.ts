@@ -389,6 +389,7 @@ async function heldPage(
       socketPath,
       (id) => id === session,
       (event) => events.push(event),
+      manager.redactor,
     );
     manager.screens = state;
     const tab = await manager.openTab(session, "agents", "owner", { address: fixture.url });

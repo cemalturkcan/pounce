@@ -3,6 +3,7 @@ import { emulationSession } from "../browser/emulate.ts";
 import { pageSession } from "../browser/page-session.ts";
 import { withTimeout } from "../shared/async.ts";
 import { ToolError } from "../shared/errors.ts";
+import { renewCovers } from "../screens/covers.ts";
 
 type CssRect = { x: number; y: number; width: number; height: number };
 
@@ -48,6 +49,7 @@ const inside = (rect: CssRect, area: CssRect) =>
   rect.y + rect.height <= area.y + area.height + EDGE_SLACK;
 
 async function captureWith(page: Page, session: CDPSession, options: CaptureOptions) {
+  await renewCovers(page);
   const target = options.locator
     ? await elementRect(page, options.locator, options.timeoutMs)
     : options.clip;

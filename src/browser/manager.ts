@@ -4,7 +4,7 @@ import type { Browser, BrowserContext, Frame, Locator, Page } from "playwright-c
 import type { Config, Engine } from "../config/config.ts";
 import { inSequence, TIMED_OUT, withDeadline } from "../shared/async.ts";
 import { messageOf, ToolError } from "../shared/errors.ts";
-import { shownUrl } from "../shared/output.ts";
+import { Redactor, shownUrl } from "../shared/output.ts";
 import { agentWork, recordSelector } from "../shared/call-scope.ts";
 import { logEvent } from "../log/logger.ts";
 import { dropOldLoads, type IssuedRef, parseRef, type RefIdentity, refIdentities } from "./ref.ts";
@@ -77,6 +77,7 @@ function sighting(tab: Tab) {
 export class BrowserManager {
   screens?: ScreenTabs;
   readonly config: Config;
+  readonly redactor: Redactor;
   private readonly lives: Record<BrowserName, BrowserLife>;
   private readonly active = new AsyncLocalStorage<BrowserLife>();
   private readonly browserCDPSession = cachedSessions((browser: Browser) =>
@@ -98,8 +99,9 @@ export class BrowserManager {
   private readonly cookies: CookieSets;
   private readonly rendering = new RenderKeeper();
 
-  constructor(config: Config) {
+  constructor(config: Config, redactor = new Redactor()) {
     this.config = config;
+    this.redactor = redactor;
     this.lives = {
       agents: new BrowserLife("agents", config),
       owner: new BrowserLife("owner", config),

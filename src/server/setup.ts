@@ -87,7 +87,7 @@ export function createDeps(
   const log = new Logger({ dir: config.logDir, level: config.logLevel, redactor });
   useLogger(log);
   return {
-    manager: new BrowserManager(config),
+    manager: new BrowserManager(config, redactor),
     store: new OutputStore(config.outputDir, redactor),
     secrets:
       secrets ?? (config.secretsBackend === "gopass" ? new GopassStore() : new NoSecretStore()),

@@ -45,6 +45,19 @@ export function handoffCondition(input: {
   return { kind: "navigation" };
 }
 
+function conditionText(condition: HandoffCondition) {
+  switch (condition.kind) {
+    case "text":
+      return `the page shows ${JSON.stringify(condition.text)}`;
+    case "gone":
+      return `the page no longer shows ${JSON.stringify(condition.text)}`;
+    case "url":
+      return `the address matches ${JSON.stringify(condition.url)}`;
+    case "navigation":
+      return "the tab goes to another page";
+  }
+}
+
 async function conditionMet(page: Page, condition: HandoffCondition, timeout: number) {
   switch (condition.kind) {
     case "text":
@@ -199,6 +212,7 @@ export function registerWaitTools(server: McpServer, deps: ToolDeps) {
     title: "Hand a step to the user",
     description: [
       "Hand a step that only the user can do to them, and wait until it is done: a CAPTCHA or bot check you could not get past yourself, a code sent to their phone or email, a passkey or security-key prompt, or a bank's approval screen. Brings the tab to the front, shows a desktop notification with your message (the result says if it could not be shown), and returns when the condition holds: until_text becomes visible, until_gone disappears, the URL matches until_url, or, with none of them, the tab navigates; default wait 5 minutes. A Challenge: line in a navigate or action result means a bot check is showing: try it first (click its checkbox or follow its prompt with human: true, then wait_for it to go) and hand it over when it does not clear. An event saying the page requested a passkey means such a step is showing; a Blocked: line does not, since the site refused the visit and handing it over does not help.",
+      "While a program shows the tabs to the user over the screens socket, handoff neither brings the tab to the front nor notifies nor waits: it returns at once with what is needed and when it is done, for the question you ask the user there.",
       "Everything else the user asked for, including signing in with stored credentials, signing up, placing an order and paying, is done with the other tools without a handoff. If the time runs out the user has not finished; ask them in the conversation rather than calling it again.",
     ].join("\n"),
     input: {
@@ -237,6 +251,12 @@ export function registerWaitTools(server: McpServer, deps: ToolDeps) {
     handler: async (input, _owner, signal) => {
       const condition = handoffCondition(input);
       const tab = manager.getTab(input.tab);
+      if (manager.screens?.watched())
+        return [
+          `The owner's hand is needed on tab ${tab.id}: ${input.message}`,
+          `It is done when ${conditionText(condition)}.`,
+          "Nobody was notified and no window was opened, because a program shows this tab to the owner. Ask them there with a question that names this tab and this need, and go on with other work until you are told that it has happened.",
+        ].join("\n");
       const timeout = input.timeout_ms ?? 300_000;
       if (tab.browser === "agents") await tab.page.bringToFront().catch(() => undefined);
       const notified = deps.notify(
