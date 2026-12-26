@@ -70,57 +70,15 @@ export async function checkAddress(browser: BrowserName, url: string, selfMade =
     );
 }
 
-export async function guardPopups(context: BrowserContext) {
-  await context.route("**/*", async (route) => {
-    const request = route.request();
-    if (!request.isNavigationRequest()) return route.fallback();
-    try {
-      request.frame();
-      return route.fallback();
-    } catch {
-      return (await publicAddress(request.url()))
-        ? route.fallback()
-        : route.abort("blockedbyclient");
-    }
-  });
-}
-
-function backgroundLinks(openTab: (url: string) => void) {
-  const same = /^_(self|parent|top)$/i;
-  const original = window.open.bind(window);
-  window.open = (url, target, features) => {
-    if (target && same.test(target)) return original(url, target, features);
-    openTab(url ? new URL(url, document.baseURI).href : "about:blank");
-    return null;
-  };
-  window.addEventListener("click", (event) => {
-    if (event.defaultPrevented) return;
-    const anchor = event
-      .composedPath()
-      .find((element): element is HTMLAnchorElement => element instanceof HTMLAnchorElement);
-    if (!anchor || !anchor.href || anchor.hasAttribute("download")) return;
-    const target = anchor.target || document.querySelector("base")?.target;
-    if (!target || same.test(target)) return;
-    event.preventDefault();
-    openTab(anchor.href);
-  });
-  Object.defineProperty(navigator, "clipboard", { value: undefined });
-  for (const type of ["copy", "cut", "paste"])
-    window.addEventListener(type, (event) => event.preventDefault(), true);
-}
-
-export async function guardDocuments(session: CDPSession, open: (url: string) => void) {
-  const binding = "open_" + crypto.randomUUID();
-  session.on("Runtime.bindingCalled", ({ name, payload }) => {
-    if (name === binding) open(payload);
-  });
-  await session.send("Runtime.enable");
-  await session.send("Runtime.addBinding", { name: binding });
-  await session.send("Page.addScriptToEvaluateOnNewDocument", {
-    source: `(${backgroundLinks.toString()})(url => window[${JSON.stringify(binding)}](url))`,
-  });
-  session.on("Fetch.requestPaused", ({ requestId, request }) => {
+export async function guardDocuments(session: CDPSession, managed: (id: string) => boolean) {
+  async function personalTab(targetId: string) {
+    if (managed(targetId)) return false;
+    const info = await session.send("Target.getTargetInfo", { targetId }).catch(() => undefined);
+    return info?.targetInfo.type === "page" && !info.targetInfo.openerId;
+  }
+  session.on("Fetch.requestPaused", ({ requestId, request, frameId }) => {
     void publicAddress(request.url)
+      .then((allowed) => allowed || personalTab(frameId))
       .then((allowed) =>
         allowed
           ? session.send("Fetch.continueRequest", { requestId })
@@ -129,4 +87,54 @@ export async function guardDocuments(session: CDPSession, open: (url: string) =>
       .catch(() => undefined);
   });
   await session.send("Fetch.enable", { patterns: [{ resourceType: "Document" }] });
+}
+
+export function stopPopupDocument() {
+  if (
+    window === window.top &&
+    /^(blob|file|data):$/.test(location.protocol) &&
+    window.opener &&
+    "pounceAccountPage" in window.opener
+  ) {
+    window.stop();
+    window.close();
+  }
+}
+
+function protectAccountPage() {
+  Object.defineProperty(window, "pounceAccountPage", { value: true });
+  if (window === window.top && /^(blob|file|data):$/.test(location.protocol)) {
+    window.stop();
+    window.close();
+    return;
+  }
+  const protocols = new Set(["http:", "https:"]);
+  function allowed(url: string | URL | undefined) {
+    if (!url) return true;
+    const address = URL.parse(url, document.baseURI);
+    return address !== null && (address.href === "about:blank" || protocols.has(address.protocol));
+  }
+  const open = window.open;
+  window.open = (url, target, features) =>
+    allowed(url) ? open.call(window, url, target, features) : null;
+  window.addEventListener(
+    "click",
+    (event) => {
+      const link = event
+        .composedPath()
+        .find((entry): entry is HTMLAnchorElement => entry instanceof HTMLAnchorElement);
+      if (link && !link.hasAttribute("download") && !allowed(link.href)) event.preventDefault();
+    },
+    true,
+  );
+  Object.defineProperty(navigator, "clipboard", { value: undefined });
+  for (const type of ["copy", "cut", "paste"])
+    window.addEventListener(type, (event) => event.preventDefault(), true);
+}
+
+export async function protectAccountTab(session: CDPSession) {
+  await session.send("Page.addScriptToEvaluateOnNewDocument", {
+    source: "(" + protectAccountPage.toString() + ")()",
+    runImmediately: true,
+  });
 }

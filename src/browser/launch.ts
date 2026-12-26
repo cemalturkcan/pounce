@@ -1,3 +1,4 @@
+import { backgroundDisplay } from "./foreground.ts";
 import { randomInt } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, realpath } from "node:fs/promises";
@@ -108,11 +109,16 @@ export async function launchEnvironment(
   return Object.fromEntries([...inherited, ...session]);
 }
 
-async function virtualDisplay(): Promise<{ display: string; stop: () => void }> {
+function freeDisplay(): number {
   const number = randomInt(100, 60000);
   const lock = `/tmp/.X${number}-lock`;
   const socket = `/tmp/.X11-unix/X${number}`;
-  if (existsSync(lock) || existsSync(socket)) return virtualDisplay();
+  return existsSync(lock) || existsSync(socket) ? freeDisplay() : number;
+}
+
+async function virtualDisplay(number: number) {
+  const lock = `/tmp/.X${number}-lock`;
+  const socket = `/tmp/.X11-unix/X${number}`;
   const display = `:${number}`;
   const server = Bun.spawn(
     ["Xvfb", display, "-screen", "0", "1920x1080x24", "-nolisten", "tcp", "-terminate"],
@@ -148,7 +154,10 @@ function ownerOptions(config: Config) {
   };
 }
 
-export async function launchBrowser({ config, name, otherProfileDir }: BrowserLife) {
+export async function launchBrowser(
+  { config, name, otherProfileDir }: BrowserLife,
+  acting: () => boolean,
+) {
   await mkdir(config.profileDir, { recursive: true });
   const profile = await realpath(config.profileDir);
   if (profile === (await realpath(otherProfileDir).catch(() => undefined)))
@@ -161,12 +170,18 @@ export async function launchBrowser({ config, name, otherProfileDir }: BrowserLi
   const cgroup = await readFile("/proc/self/cgroup", "utf8").catch(() => "");
   const env = await launchEnvironment(process.env, runCommand, cgroup);
   const options = name === "owner" ? ownerOptions(config) : launchOptions(config);
-  const screen = name === "agents" && !config.headless ? await virtualDisplay() : undefined;
+  const screen = config.headless
+    ? undefined
+    : name === "agents"
+      ? await virtualDisplay(freeDisplay())
+      : await backgroundDisplay(env.DISPLAY, freeDisplay(), acting);
   if (screen) {
-    for (const key of DISPLAY_VARIABLES) delete env[key];
+    delete env.WAYLAND_DISPLAY;
+    if (name === "agents") delete env.XAUTHORITY;
     env.DISPLAY = screen.display;
     env.XDG_SESSION_TYPE = "x11";
-    options.args.push("--ozone-platform=x11", "--mute-audio");
+    options.args.push("--ozone-platform=x11");
+    if (name === "agents") options.args.push("--mute-audio");
   }
   try {
     const context = await chromium.launchPersistentContext(config.profileDir, { ...options, env });

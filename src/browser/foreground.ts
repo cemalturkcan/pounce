@@ -1,7 +1,11 @@
+import { once } from "node:events";
+import { chmodSync } from "node:fs";
+import { connect, createServer, type Socket } from "node:net";
+import { pipeline, Transform } from "node:stream";
 import type { BrowserContext, CDPSession, Page } from "playwright-core";
 import { logEvent } from "../log/logger.ts";
 import { TIMED_OUT, withDeadline } from "../shared/async.ts";
-import { messageOf } from "../shared/errors.ts";
+import { messageOf, ToolError } from "../shared/errors.ts";
 import { UNCLAIMED_OWNER } from "./tab.ts";
 
 const WORLD = "web-agent-foreground";
@@ -164,4 +168,126 @@ export async function ownerWindow(context: BrowserContext, session: CDPSession) 
   const { windowId } = await session.send("Browser.getWindowForTarget", { targetId });
   await session.send("Browser.setWindowBounds", { windowId, bounds: { windowState: "minimized" } });
   return { keeper, windowId };
+}
+
+const X_INTERN_ATOM = 16;
+const X_CHANGE_PROPERTY = 18;
+const X_SEND_EVENT = 25;
+const X_SET_INPUT_FOCUS = 42;
+const X_NO_OPERATION = 127;
+const X_CLIENT_MESSAGE = 33;
+const X_GENERIC_EVENT = 35;
+const X_REPLY = 1;
+const ACTIVE_WINDOW = "_NET_ACTIVE_WINDOW";
+const USER_TIME = "_NET_WM_USER_TIME";
+const padded = (bytes: number) => Math.ceil(bytes / 4) * 4;
+
+function packets(frame: (data: Buffer) => number) {
+  let pending: Buffer = Buffer.alloc(0);
+  return new Transform({
+    transform(chunk: Buffer, _encoding, done) {
+      let bytes = pending.length ? Buffer.concat([pending, chunk]) : chunk;
+      while (bytes.length) {
+        const length = frame(bytes);
+        if (!length) break;
+        this.push(bytes.subarray(0, length));
+        bytes = bytes.subarray(length);
+      }
+      pending = bytes;
+      done();
+    },
+  });
+}
+
+function windowConnection(client: Socket, display: string, acting: () => boolean) {
+  const upstream = connect(display);
+  const names = new Map<number, string>();
+  const atoms = new Map<number, string>();
+  let sequence = 0;
+  let started = false;
+  let ready = false;
+  const requests = packets((bytes) => {
+    if (!started) {
+      if (bytes.length < 12) return 0;
+      const size = 12 + padded(bytes.readUInt16LE(6)) + padded(bytes.readUInt16LE(8));
+      if (bytes.length < size) return 0;
+      started = true;
+      return size;
+    }
+    if (bytes.length < 4) return 0;
+    const words = bytes.readUInt16LE(2);
+    if (!words && bytes.length < 8) return 0;
+    const length = 4 * (words || bytes.readUInt32LE(4));
+    if (bytes.length < length) return 0;
+    sequence = (sequence + 1) & 65535;
+    const op = bytes[0];
+    if (op === X_INTERN_ATOM && length >= 8) {
+      const name = bytes.toString("ascii", 8, 8 + bytes.readUInt16LE(4));
+      if (name === ACTIVE_WINDOW || name === USER_TIME) names.set(sequence, name);
+    }
+    if (
+      op === X_SEND_EVENT &&
+      length === 44 &&
+      bytes[12] === X_CLIENT_MESSAGE &&
+      atoms.get(bytes.readUInt32LE(20)) === ACTIVE_WINDOW &&
+      acting()
+    )
+      bytes[0] = X_NO_OPERATION;
+    if (op === X_SET_INPUT_FOCUS && acting()) bytes[0] = X_NO_OPERATION;
+    if (
+      op === X_CHANGE_PROPERTY &&
+      length === 28 &&
+      atoms.get(bytes.readUInt32LE(8)) === USER_TIME &&
+      acting()
+    )
+      bytes.writeUInt32LE(0, 24);
+    return length;
+  });
+  const replies = packets((bytes) => {
+    if (bytes.length < 8) return 0;
+    if (!ready) {
+      const size = 8 + 4 * bytes.readUInt16LE(6);
+      if (bytes.length < size) return 0;
+      ready = true;
+      return size;
+    }
+    const code = bytes.readUInt8(0);
+    const variable = code === X_REPLY || (code & 127) === X_GENERIC_EVENT;
+    const length = 32 + (variable ? 4 * bytes.readUInt32LE(4) : 0);
+    if (bytes.length < length) return 0;
+    if (code === X_REPLY) {
+      const id = bytes.readUInt16LE(2);
+      const name = names.get(id);
+      if (name) {
+        atoms.set(bytes.readUInt32LE(8), name);
+        names.delete(id);
+      }
+    }
+    return length;
+  });
+  pipeline(client, requests, upstream, () => upstream.destroy());
+  pipeline(upstream, replies, client, () => client.destroy());
+}
+
+export async function backgroundDisplay(
+  display: string | undefined,
+  number: number,
+  acting: () => boolean,
+) {
+  const source = /^:(\d+)(?:\.\d+)?$/.exec(display ?? "")?.[1];
+  if (!source) throw new ToolError("The owner's window needs a local X11 display.");
+  const path = `/tmp/.X11-unix/X${number}`;
+  const server = createServer((client) =>
+    windowConnection(client, `/tmp/.X11-unix/X${source}`, acting),
+  );
+  const ready = once(server, "listening");
+  server.listen(path);
+  await ready;
+  try {
+    chmodSync(path, 0o600);
+  } catch (cause) {
+    server.close();
+    throw cause;
+  }
+  return { display: `:${number}`, stop: () => server.close() };
 }

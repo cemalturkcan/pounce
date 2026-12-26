@@ -103,8 +103,8 @@ A tab:
   The owner's browser accepts public HTTP(S) pages only. The caller must identify a public page made by agents or for
   tests with `self_made: true`; a public URL alone does not say who made it. Local addresses and non-web URLs are
   refused independently of that field. Only `owner_open` bypasses this rule. Closing the agents' window from outside
-  stops further agent opens there until the server restarts. A page's new-window links and `window.open` requests in the
-  owner's browser open background tabs, never activate a desktop window; as with `noopener`, the page gets no window handle.
+  stops further agent opens there until the server restarts. Pages keep their native popup handles and opener relationships.
+  Agent actions must not take desktop focus; a click by the owner keeps Chrome's own window behavior.
 - **Which tabs.** Those a session opened, and those their pages opened. A tab of the owner is never named, and neither is one
   that a page opened without a known opener.
 - **A tab a page opened** has the session, the holder, `kept` and `secret` of its opener from the start. One that is held

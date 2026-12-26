@@ -30,9 +30,9 @@ import { launchBrowser, skipInjectRoute } from "./launch.ts";
 import {
   type BrowserName,
   BrowserLife,
-  checkAddress,
   guardDocuments,
-  guardPopups,
+  protectAccountTab,
+  stopPopupDocument,
 } from "./browsers.ts";
 import { belongsElsewhere, nextFrame, ownerWindow, RenderKeeper } from "./foreground.ts";
 import { installPasskeyHook, PASSKEY_KEY } from "./page-hooks.ts";
@@ -82,6 +82,7 @@ export class BrowserManager {
   private closing: Promise<unknown> = Promise.resolve();
   private shuttingDown = false;
   private readonly host: Omit<TabHost, "config" | "profile">;
+  private windowOpener?: Tab;
   private readonly rendering = new RenderKeeper();
 
   constructor(config: Config) {
@@ -169,7 +170,9 @@ export class BrowserManager {
     if (life.launches > 0) logEvent("browser_relaunch", { browser: name, launches: life.launches });
     let context: BrowserContext | undefined;
     try {
-      context = await launchBrowser(life);
+      context = await launchBrowser(life, () =>
+        Boolean(this.windowOpener?.actions.length || this.windowOpener?.scripts?.size),
+      );
       await this.prepare(context, life);
       life.context = context;
       context.on("close", () => this.reset(life));
@@ -211,7 +214,10 @@ export class BrowserManager {
     if (life.name === "owner") {
       const browser = context.browser();
       if (!browser) throw new ToolError("The owner's browser ended.");
-      await guardPopups(context);
+      await context.addInitScript(stopPopupDocument);
+      await guardDocuments(await this.browserCDPSession(browser), (id) =>
+        this.listTabs().some((tab) => tab.targetId === id),
+      );
       const { keeper, windowId } = await ownerWindow(
         context,
         await this.browserCDPSession(browser),
@@ -314,12 +320,22 @@ export class BrowserManager {
     this.tabs.set(tab.id, tab);
     this.byPage.set(page, tab);
     watchTab(tab, { ...this.host, profile: life.profile, config: life.config });
-    if (life.name === "owner")
+    if (life.name === "owner") {
+      void session
+        .then((cdp) =>
+          cdp.on("Page.windowOpen", () => {
+            this.windowOpener = tab;
+          }),
+        )
+        .catch(() => undefined);
       page.on("popup", (popup) => {
         const child = this.adopt(popup, life);
         child.owner = tab.owner;
-        void this.protectOwnerTab(child).catch(() => popup.close().catch(() => undefined));
+        void child.session
+          .then(protectAccountTab)
+          .catch(() => popup.close().catch(() => undefined));
       });
+    }
     const url = page.url();
     if (url.startsWith(BEHIND_MARKER)) {
       const opened = this.openingBehind.get(url);
@@ -359,38 +375,9 @@ export class BrowserManager {
     );
   }
 
-  private async protectOwnerTab(tab: Tab) {
-    await guardDocuments(await tab.session, (url) => {
-      const end = this.beginWork(tab.owner);
-      const done = this.backgroundPopup(tab, url)
-        .catch((cause: unknown) => pushEvent(tab, messageOf(cause)))
-        .finally(end);
-      const check = {
-        done,
-        finish: () => {
-          tab.popupChecks.delete(check);
-        },
-      };
-      tab.popupChecks.add(check);
-      void done.finally(check.finish);
-    });
-  }
-
-  private async backgroundPopup(parent: Tab, url: string) {
-    const during = runningActions(parent.id, parent.actions);
-    await checkAddress("owner", url);
-    if (parent.page.isClosed()) return;
-    const child = await this.openTab(parent.owner, "owner");
-    if (parent.page.isClosed()) {
-      await this.closeTab(child.id);
-      return;
-    }
-    this.popupOpened(child, parent, during);
-    await child.page.goto(url, { waitUntil: "commit" });
-  }
-
   private onClose(tab: Tab) {
     if (!this.tabs.delete(tab.id)) return;
+    if (this.windowOpener === tab) this.windowOpener = undefined;
     for (const check of tab.popupChecks) check.finish(false);
     if (!tab.closingByTool && !this.shuttingDown)
       logEvent("tab_closed_outside", { tab: tab.id, owner: tab.owner, url: tab.page.url() });
@@ -557,7 +544,8 @@ export class BrowserManager {
           const { windowId } = await session.send("Browser.getWindowForTarget", { targetId });
           if (life.windowId !== windowId)
             throw new ToolError("The tab did not open in the agents' window.");
-          await this.protectOwnerTab(tab);
+          tab.targetId = targetId;
+          await protectAccountTab(await tab.session);
         } catch (cause) {
           await tab.page.close().catch(() => undefined);
           throw cause;
