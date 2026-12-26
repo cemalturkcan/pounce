@@ -276,6 +276,17 @@ in its bytes, with `format`, `width` and `height`. It is a tab in no list.
   stands there.
 - A part of a page that was scrolled has `data-turp-scroll` with how far, left and top in CSS px: `data-turp-scroll="0 40"`.
   Pounce scrolls it there before it draws.
+- **Filled:** A mark lies outside of what it marks, with a gap of 2 px. Where it reaches beyond what is drawn, the picture grows
+  there, in white, so `width` and `height` of `done` can be larger than those asked for.
+- **Filled:** `lines` marks the innermost blocks that have the lines: the rows of a table and not the table. An outer block
+  is marked when its inner ones lack the first or the last of the lines it has. Lines that no block has are `failed`.
+- **Filled:** When nothing but the page itself stands at a point, and for `image`, the close picture shows the surroundings of
+  the point. The least size, 400 × 300, is counted in CSS px of the copy, so the picture has at least 800 × 600 px of its own.
+- **Filled:** With one of `width` and `height`, an `image` or `svg` keeps its proportions. An `svg` that names no size has that of
+  its `viewBox`, and without one 300 × 150. An `html` without a `width` is `invalid`.
+- **Filled:** Animations that end are drawn at their end, endless ones as if there were none.
+- **Filled:** The copy is drawn in a browser of its own without a window, a profile or a way to any address. It is started for
+  the picture and ends with it, or when the connection that asked for it closes. The browser of the agents need not run.
 - What cannot be drawn is `failed`; a `close` without a mark is `invalid`.
 
 ## The owner's own tabs
