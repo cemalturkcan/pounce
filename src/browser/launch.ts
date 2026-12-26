@@ -1,4 +1,4 @@
-import { backgroundDisplay } from "./foreground.ts";
+import { backgroundDisplay, hyprlandWindow } from "./foreground.ts";
 import { randomInt } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, realpath } from "node:fs/promises";
@@ -77,7 +77,12 @@ export function launchOptions(config: Config) {
   };
 }
 
-export const DISPLAY_VARIABLES = new Set(["DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY"]);
+export const DISPLAY_VARIABLES = new Set([
+  "DISPLAY",
+  "WAYLAND_DISPLAY",
+  "XAUTHORITY",
+  "HYPRLAND_INSTANCE_SIGNATURE",
+]);
 
 async function sessionDisplay(runner: Runner) {
   const result = await runner(["systemctl", "--user", "show-environment"]);
@@ -154,6 +159,37 @@ function ownerOptions(config: Config) {
   };
 }
 
+async function displayFor(
+  name: BrowserLife["name"],
+  env: Record<string, string>,
+  args: string[],
+  acting: () => boolean,
+) {
+  if (name === "owner" && env.WAYLAND_DISPLAY) {
+    if (!env.HYPRLAND_INSTANCE_SIGNATURE)
+      throw new ToolError(
+        "The owner's Wayland window requires HYPRLAND_INSTANCE_SIGNATURE to keep desktop focus.",
+      );
+    const workspace = await hyprlandWindow(env.HYPRLAND_INSTANCE_SIGNATURE);
+    args.push("--ozone-platform=wayland", "--class=" + workspace.name);
+    return workspace;
+  }
+  const screen =
+    name === "agents"
+      ? await virtualDisplay(freeDisplay())
+      : await backgroundDisplay(env.DISPLAY, freeDisplay(), acting);
+  delete env.WAYLAND_DISPLAY;
+  if (name === "agents") {
+    delete env.XAUTHORITY;
+    delete env.HYPRLAND_INSTANCE_SIGNATURE;
+    args.push("--mute-audio");
+  }
+  env.DISPLAY = screen.display;
+  env.XDG_SESSION_TYPE = "x11";
+  args.push("--ozone-platform=x11");
+  return screen;
+}
+
 export async function launchBrowser(
   { config, name, otherProfileDir }: BrowserLife,
   acting: () => boolean,
@@ -170,25 +206,13 @@ export async function launchBrowser(
   const cgroup = await readFile("/proc/self/cgroup", "utf8").catch(() => "");
   const env = await launchEnvironment(process.env, runCommand, cgroup);
   const options = name === "owner" ? ownerOptions(config) : launchOptions(config);
-  const screen = config.headless
-    ? undefined
-    : name === "agents"
-      ? await virtualDisplay(freeDisplay())
-      : await backgroundDisplay(env.DISPLAY, freeDisplay(), acting);
-  if (screen) {
-    delete env.WAYLAND_DISPLAY;
-    if (name === "agents") delete env.XAUTHORITY;
-    env.DISPLAY = screen.display;
-    env.XDG_SESSION_TYPE = "x11";
-    options.args.push("--ozone-platform=x11");
-    if (name === "agents") options.args.push("--mute-audio");
-  }
+  const screen = config.headless ? undefined : await displayFor(name, env, options.args, acting);
   try {
     const context = await chromium.launchPersistentContext(config.profileDir, { ...options, env });
     if (screen) context.once("close", screen.stop);
     return context;
   } catch (cause) {
-    screen?.stop();
+    await screen?.stop();
     throw sandboxLaunchError(cause, config.chromeSandbox) ?? cause;
   }
 }

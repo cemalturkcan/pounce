@@ -1,0 +1,191 @@
+import assert from "node:assert/strict";
+import { existsSync, readdirSync, statSync } from "node:fs";
+import { z } from "zod";
+import { BrowserManager } from "../../src/browser/manager.ts";
+import { loadConfig } from "../../src/config/config.ts";
+import { repeatUntil } from "../../src/shared/async.ts";
+import { parseJsonOrThrow } from "../../src/shared/decode.ts";
+
+const runtime = "/run/pounce-test";
+assert.equal(process.env.XDG_RUNTIME_DIR, runtime);
+assert.equal(process.env.DISPLAY, undefined);
+assert.equal(process.env.WAYLAND_DISPLAY, undefined);
+assert.equal(process.env.HYPRLAND_INSTANCE_SIGNATURE, undefined);
+assert.equal(import.meta.dir, "/repo/tests/hyprland");
+const scale = Number(process.argv[2]);
+assert([1, 1.5].includes(scale));
+
+function command(...args: string[]) {
+  const run = Bun.spawnSync(args);
+  assert.equal(run.exitCode, 0, run.stderr.toString());
+  return run.stdout.toString().trim();
+}
+async function waitFor<T>(read: () => T | undefined) {
+  const value = await repeatUntil(async () => read(), {
+    delayMs: () => 20,
+    giveUp: (count) => count >= 500,
+  });
+  assert.notEqual(value, undefined);
+  return value!;
+}
+function start(args: string[], env = process.env) {
+  return Bun.spawn(args, { env, stdout: "ignore", stderr: "ignore" });
+}
+async function stop(child: ReturnType<typeof start>) {
+  child.kill();
+  await child.exited;
+}
+
+async function checkWindows(signature: string) {
+  assert(signature && process.env.HYPRLAND_INSTANCE_SIGNATURE === signature);
+  const ctl = (name: string) => command("hyprctl", "-i", signature, "-j", name);
+  const window = z.object({
+    class: z.string(),
+    xwayland: z.boolean(),
+    workspace: z.object({ name: z.string() }),
+  });
+  const clients = () => parseJsonOrThrow(ctl("clients"), z.array(window));
+  const active = () =>
+    parseJsonOrThrow(ctl("activewindow"), z.object({ class: z.string().optional() })).class;
+  const focused = () => assert.equal(active(), "sentinel");
+  const foot = start(["foot", "--app-id=sentinel", "/usr/bin/sleep", "infinity"]);
+  const manager = new BrowserManager(
+    loadConfig({
+      ...process.env,
+      WEB_AGENT_PASSWORD_STORE: "basic",
+      WEB_AGENT_SECRETS: "none",
+      WEB_AGENT_DEFAULT_LAUNCH_ARGS: "--mute-audio",
+    }),
+  );
+  try {
+    await waitFor(() => (active() === "sentinel" ? true : undefined));
+    delete process.env.HYPRLAND_INSTANCE_SIGNATURE;
+    await assert.rejects(manager.ensureContext("owner"), /HYPRLAND_INSTANCE_SIGNATURE/);
+    process.env.HYPRLAND_INSTANCE_SIGNATURE = signature;
+    let events = "";
+    const updates = await Bun.connect({
+      unix: runtime + "/hypr/" + signature + "/.socket2.sock",
+      socket: {
+        data(_socket, data) {
+          events += data.toString();
+        },
+      },
+    });
+    try {
+      const context = await manager.ensureContext("owner");
+      await waitFor(() => (clients().length === 2 ? true : undefined));
+      focused();
+      const account = "https://192.0.2.10/";
+      await context.route(account + "**", (route) =>
+        route.fulfill({
+          contentType: "text/html",
+          body: "<h1>Account</h1><button onclick=\"window.open('/login','signin','width=360,height=240')\">Sign in</button>",
+        }),
+      );
+      const tab = await manager.openTab("job", "owner");
+      focused();
+      await tab.page.goto(account);
+      focused();
+      assert.equal(await tab.page.evaluate(() => devicePixelRatio), scale);
+      const screenshot = await tab.page.screenshot();
+      assert.equal(
+        screenshot.readUInt32BE(16),
+        Math.round(await tab.page.evaluate(() => innerWidth * devicePixelRatio)),
+      );
+      const end = manager.beginAction(tab, "click", "job");
+      try {
+        const [popup] = await Promise.all([
+          tab.page.waitForEvent("popup"),
+          tab.page.click("button"),
+        ]);
+        const listed = await waitFor(() => {
+          const windows = clients();
+          return windows.length === 3 ? windows : undefined;
+        });
+        const chrome = listed.filter((item) => item.class !== "sentinel");
+        assert(
+          chrome.every(
+            (item) => !item.xwayland && item.workspace.name.startsWith("special:pounce-"),
+          ),
+        );
+        focused();
+        await popup.close();
+        focused();
+      } finally {
+        end();
+      }
+      await manager.closeTab(tab.id);
+      focused();
+      await manager.shutdown();
+      focused();
+      assert(
+        !events
+          .split("\n")
+          .some(
+            (line) =>
+              line.startsWith("activewindow>>") && !line.startsWith("activewindow>>sentinel,"),
+          ),
+        events,
+      );
+    } finally {
+      updates.end();
+    }
+  } finally {
+    await manager.shutdown();
+    await stop(foot);
+  }
+}
+
+command(
+  "wayland-scanner",
+  "server-header",
+  "/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml",
+  "/tmp/xdg-shell-protocol.h",
+);
+command(
+  "cc",
+  "-I/tmp",
+  "/repo/tests/hyprland/parent.c",
+  ...command("pkg-config", "--cflags", "--libs", "wlroots-0.20", "wayland-server").split(/\s+/),
+  "-o",
+  "/tmp/parent",
+);
+await Bun.write(
+  "/tmp/hyprland.lua",
+  'hl.monitor({output="",mode="1440x900@60",position="auto",scale=' +
+    scale +
+    "})\nhl.config({animations={enabled=false}, xwayland={enabled=false}})\n",
+);
+const parent = start(["/tmp/parent"], {
+  ...process.env,
+  WLR_BACKENDS: "headless",
+  WLR_HEADLESS_OUTPUTS: "1",
+  WLR_RENDERER: "gles2",
+});
+try {
+  await waitFor(() => (existsSync(runtime + "/wayland-parent") ? true : undefined));
+  const compositor = start(["Hyprland", "--config", "/tmp/hyprland.lua"], {
+    ...process.env,
+    WAYLAND_DISPLAY: "wayland-parent",
+  });
+  try {
+    const dir = runtime + "/hypr";
+    const signature = await waitFor(() =>
+      existsSync(dir)
+        ? readdirSync(dir).find((name) => existsSync(dir + "/" + name + "/.socket.sock"))
+        : undefined,
+    );
+    const display = await waitFor(() =>
+      readdirSync(runtime).find(
+        (name) => /^wayland-\d+$/.test(name) && statSync(runtime + "/" + name).isSocket(),
+      ),
+    );
+    process.env.HYPRLAND_INSTANCE_SIGNATURE = signature;
+    process.env.WAYLAND_DISPLAY = display;
+    await checkWindows(signature);
+  } finally {
+    await stop(compositor);
+  }
+} finally {
+  await stop(parent);
+}

@@ -1,3 +1,4 @@
+import { runCommand } from "../cli/process.ts";
 import { once } from "node:events";
 import { chmodSync } from "node:fs";
 import { connect, createServer, type Socket } from "node:net";
@@ -290,4 +291,27 @@ export async function backgroundDisplay(
     throw cause;
   }
   return { display: `:${number}`, stop: () => server.close() };
+}
+
+export async function hyprlandWindow(signature: string) {
+  const name = "pounce-" + crypto.randomUUID();
+  const handle = "_G[" + JSON.stringify(name) + "]";
+  const apply = async (code: string) => {
+    const result = await runCommand(["hyprctl", "-i", signature, "eval", code]);
+    return result.code === 0 && result.stdout.trim() === "ok";
+  };
+  const created = await apply(
+    `${handle}=hl.window_rule({name="${name}", match={class="^${name}$"},workspace="special:${name} silent",float=true})`,
+  );
+  if (!created)
+    throw new ToolError("Could not put the owner's browser on a background workspace in Hyprland.");
+  return {
+    name,
+    stop: async () => {
+      const disabled = await apply(
+        `if ${handle} then ${handle}:set_enabled(false); ${handle}=nil end`,
+      );
+      if (!disabled) logEvent("hyprland_rule_disable_failed", { name }, "warn");
+    },
+  };
 }

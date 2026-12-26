@@ -105,6 +105,11 @@ A tab:
   refused independently of that field. Only `owner_open` bypasses this rule. Closing the agents' window from outside
   stops further agent opens there until the server restarts. Pages keep their native popup handles and opener relationships.
   Agent actions must not take desktop focus; a click by the owner keeps Chrome's own window behavior.
+- **Filled:** On Hyprland the owner browser runs natively on Wayland. A runtime rule specific to this Chrome launch
+  puts its windows and popups on a silent special workspace, named after its unique pounce class. The current workspace
+  and focus stay as they were. No changes to the owner's config are needed. This requires the instance signature and
+  the Lua window-rule API. A failed rule stops launch. On X11 the browser's private display connection filters focus
+  requests while an agent acts on the opener.
 - **Which tabs.** Those a session opened, and those their pages opened. A tab of the owner is never named, and neither is one
   that a page opened without a known opener.
 - **A tab a page opened** has the session, the holder, `kept` and `secret` of its opener from the start. One that is held
