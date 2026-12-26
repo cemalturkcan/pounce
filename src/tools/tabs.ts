@@ -369,7 +369,9 @@ export function registerTabTools(server: McpServer, deps: ToolDeps) {
       "End the browser work of this session in one call: close every tab that is yours, also one that asks to confirm leaving (its unsaved changes are lost), and stop your scripts still running on them. Returns one line per closed tab with its title and URL, and nothing when you had none open. Tabs of other sessions, orphaned and unclaimed ones and the user's stay open. To close single tabs, use tabs with close.",
     input: {},
     destructive: true,
-    meta: { [ENDS_SESSION]: true },
+    meta: manager?.screens
+      ? { [ENDS_SESSION]: true, "com.cemalturkcan.turp/screens": manager.screens.path }
+      : { [ENDS_SESSION]: true },
     handler: async (_input, owner) => {
       const titles = new Map(
         await Promise.all(

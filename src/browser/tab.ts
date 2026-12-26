@@ -1,5 +1,6 @@
 import type { CDPSession, Dialog, Frame, Page, Request, Response, Route } from "playwright-core";
 import { z } from "zod";
+import type { ServerMessage } from "../screens/messages.ts";
 import type { BrowserName } from "./browsers.ts";
 import type { IssuedRef } from "./ref.ts";
 import { localClock } from "../shared/output.ts";
@@ -61,7 +62,13 @@ export type PendingDialog = {
   dialog: Pick<Dialog, "accept" | "dismiss">;
 };
 
+export type ScreenTab = Extract<ServerMessage, { kind: "opened" }>["tab"];
+export type CloseReason = Extract<ServerMessage, { kind: "closed" }>["reason"];
+
 export type Tab = {
+  screen?: Pick<ScreenTab, "opened" | "privateTyped" | "holder" | "kept" | "secret" | "document">;
+  screenSize?: Pick<ScreenTab, "width" | "height">;
+  closeReason?: CloseReason;
   readonly browser: BrowserName;
   id: string;
   page: Page;

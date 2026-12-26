@@ -54,23 +54,31 @@ test("a restarted counter skips the rest of the reserved block", async () => {
   });
 });
 
-test("a missing or corrupt counter file starts from a random high base", async () => {
+test("a new counter starts from a random high base", async () => {
   await withDir(async (dir) => {
     const fresh = Number(new TabCounter(dir, { random: () => 0.5 }).next().slice(1));
     expect(fresh).toBeGreaterThanOrEqual(RANDOM_BASE_MIN);
-    await writeFile(path.join(dir, "tab-counter.json"), "{not json");
-    const recovered = Number(new TabCounter(dir, { random: () => 0 }).next().slice(1));
-    expect(recovered).toBeGreaterThanOrEqual(RANDOM_BASE_MIN);
-    await writeFile(path.join(dir, "tab-counter.json"), JSON.stringify({ reserved: -3 }));
-    expect(Number(new TabCounter(dir).next().slice(1))).toBeGreaterThanOrEqual(RANDOM_BASE_MIN);
   });
 });
 
-test("a counter whose file cannot be written still hands out unique ids", async () => {
+test("a corrupt reservation cannot make a counter repeat ids", async () => {
   await withDir(async (dir) => {
-    const counter = new TabCounter(path.join(dir, "missing", "\0bad"), { block: 2 });
-    const ids = new Set(Array.from({ length: 7 }, () => counter.next()));
-    expect(ids.size).toBe(7);
+    await writeFile(path.join(dir, "tab-counter.json"), "{not json");
+    expect(() => new TabCounter(dir).next()).toThrow();
+  });
+});
+
+test("an id cannot be issued until its reservation is durable", () => {
+  const counter = new TabCounter(path.join(tmpdir(), "missing", "\0bad"));
+  expect(() => counter.next()).toThrow();
+  expect(() => counter.next()).toThrow();
+});
+
+test("a counter never reclaims a block reserved by another instance", async () => {
+  await withDir(async (dir) => {
+    const first = new TabCounter(dir, { block: 1 });
+    const second = new TabCounter(dir, { block: 1 });
+    expect(new Set([first.next(), second.next(), first.next()]).size).toBe(3);
   });
 });
 

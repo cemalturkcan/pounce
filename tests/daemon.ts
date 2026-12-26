@@ -36,6 +36,8 @@ export const SOURCE_SERVER = [process.execPath, "src/server.ts"] as const;
 function serverEnv(dataDir: string, port: number, env: NodeJS.ProcessEnv) {
   return {
     ...process.env,
+    XDG_RUNTIME_DIR: undefined,
+    WEB_AGENT_SCREENS_SOCKET: undefined,
     WEB_AGENT_DAEMON_DATA_DIR: dataDir,
     WEB_AGENT_DAEMON_PORT: String(port),
     WEB_AGENT_HEADLESS: "true",

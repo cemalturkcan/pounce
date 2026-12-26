@@ -1,7 +1,15 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  fsyncSync,
+  openSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { z } from "zod";
-import { parseJson } from "../shared/decode.ts";
+import { parseJson, parseJsonOrThrow } from "../shared/decode.ts";
 import { shownUrl } from "../shared/output.ts";
 
 const TAB_COUNTER_FILE = "tab-counter.json";
@@ -29,8 +37,16 @@ type StateFile = z.infer<typeof counterFile> | z.infer<typeof historyFile>;
 function writeJsonAtomic(file: string, value: StateFile) {
   mkdirSync(path.dirname(file), { recursive: true });
   const temporary = `${file}.${process.pid}.tmp`;
-  writeFileSync(temporary, `${JSON.stringify(value)}\n`);
+  writeFileSync(temporary, `${JSON.stringify(value)}\n`, { flush: "reserved" in value });
   renameSync(temporary, file);
+  if ("reserved" in value) {
+    const directory = openSync(path.dirname(file), "r");
+    try {
+      fsyncSync(directory);
+    } finally {
+      closeSync(directory);
+    }
+  }
 }
 
 function readText(file: string) {
@@ -42,10 +58,12 @@ function readText(file: string) {
 }
 
 function readReserved(file: string) {
-  const text = readText(file);
-  if (text === undefined) return undefined;
-  const parsed = parseJson(text, counterFile);
-  return parsed.success ? parsed.data.reserved : undefined;
+  try {
+    return parseJsonOrThrow(readFileSync(file, "utf8"), counterFile).reserved;
+  } catch (cause) {
+    if (cause instanceof Error && "code" in cause && cause.code === "ENOENT") return undefined;
+    throw cause;
+  }
 }
 
 export class TabCounter {
@@ -62,23 +80,18 @@ export class TabCounter {
   }
 
   next() {
-    if (this.last === undefined) {
+    if (this.last === undefined || this.last === this.reserved) {
       const saved = readReserved(this.file);
-      this.last = saved ?? RANDOM_BASE_MIN + Math.floor(this.random() * RANDOM_BASE_SPAN);
-      this.reserved = this.last;
+      const base = saved ?? RANDOM_BASE_MIN + Math.floor(this.random() * RANDOM_BASE_SPAN);
+      const { reserved } = counterFile.parse({
+        reserved: Math.max(base, this.reserved) + this.block,
+      });
+      writeJsonAtomic(this.file, { reserved });
+      this.last = reserved - this.block;
+      this.reserved = reserved;
     }
     this.last += 1;
-    if (this.last > this.reserved) this.reserve(this.last + this.block - 1);
     return `t${this.last}`;
-  }
-
-  private reserve(upTo: number) {
-    this.reserved = upTo;
-    try {
-      writeJsonAtomic(this.file, { reserved: upTo });
-    } catch {
-      return;
-    }
   }
 }
 

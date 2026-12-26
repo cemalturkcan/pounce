@@ -145,6 +145,7 @@ async function main() {
   if (args.includes("--daemon")) {
     await startDaemon(
       config,
+      deps.manager,
       () => createServer(config, deps),
       async () => {
         deps.jobs.cancelAll();
@@ -157,7 +158,9 @@ async function main() {
         },
         lost: (sessionId) => {
           deps.jobs.orphanJobsOf(sessionId);
-          return deps.manager.orphanTabsOf(sessionId);
+          return deps.manager.screens
+            ? deps.manager.endTabsOf(sessionId)
+            : deps.manager.orphanTabsOf(sessionId);
         },
       },
       deps.log,

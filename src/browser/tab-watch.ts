@@ -49,7 +49,8 @@ export type TabHost = {
   config: Config;
   profile: ProfileSettings;
   allTabs(): Tab[];
-  pageChanged(): void;
+  pageChanged(tab: Tab): void;
+  crashed(tab: Tab): void;
   closed(tab: Tab): void;
   popupSince(at: number, opener: Tab): "listed" | "opening" | undefined;
 };
@@ -112,6 +113,12 @@ export function watchTab(tab: Tab, host: TabHost) {
   page.on("close", () => host.closed(tab));
   const countNewDocuments = (frame: Frame) =>
     onNewDocument(frame, () => {
+      if (frame === page.mainFrame() && tab.screen) {
+        tab.screen.document = crypto.randomUUID();
+        tab.screen.privateTyped = false;
+        tab.title = undefined;
+        host.pageChanged(tab);
+      }
       tab.frameCommits += 1;
       tab.committedFrames.set(frame, tab.frameCommits);
     });
@@ -125,7 +132,7 @@ export function watchTab(tab: Tab, host: TabHost) {
       tab.routes += 1;
     }
     tab.committedAt = Date.now();
-    host.pageChanged();
+    host.pageChanged(tab);
   });
   page.on("domcontentloaded", () => {
     tab.loads += 1;
@@ -135,11 +142,12 @@ export function watchTab(tab: Tab, host: TabHost) {
       .title()
       .then((title) => {
         tab.title = title;
-        host.pageChanged();
+        host.pageChanged(tab);
       })
       .catch(() => undefined);
   });
   page.on("crash", () => {
+    host.crashed(tab);
     logEvent("tab_crash", { tab: tab.id, owner: tab.owner, url: page.url() }, "warn");
     pushEvent(tab, "the page crashed; reload it with navigate or close the tab");
   });

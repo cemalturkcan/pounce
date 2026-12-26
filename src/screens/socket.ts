@@ -1,0 +1,225 @@
+import { once } from "node:events";
+import { chmodSync, lstatSync, mkdirSync, unlinkSync } from "node:fs";
+import { createConnection, createServer, type Socket } from "node:net";
+import path from "node:path";
+import type { BrowserManager } from "../browser/manager.ts";
+import {
+  encodeMessage,
+  PROTOCOL_VERSION,
+  turpReader,
+  type Received,
+  type TurpMessage,
+} from "./messages.ts";
+import {
+  ScreenError,
+  type Request,
+  type ScreenContext,
+  type Answer,
+  type Send,
+} from "./request.ts";
+import { ScreenTabs, tabs } from "./tabs.ts";
+import { drawCopy } from "./draw-copy.ts";
+import { holder } from "./holder.ts";
+import { picture } from "./picture.ts";
+import { input } from "./input.ts";
+import { sound } from "./sound.ts";
+import { sizes } from "./sizes.ts";
+import { asks } from "./asks.ts";
+import { hand } from "./hand.ts";
+import { secret } from "./secret.ts";
+import { ownerTabs } from "./owner-tabs.ts";
+
+function dispatch(context: ScreenContext, request: Request): Answer | Promise<Answer> {
+  switch (request.kind) {
+    case "open":
+    case "keep":
+    case "close":
+    case "move":
+      return tabs(context, request);
+    case "draw":
+      return drawCopy(context, request);
+    case "take":
+    case "give":
+      return holder(context, request);
+    case "watch":
+    case "unwatch":
+    case "whole":
+      return picture(context, request);
+    case "input":
+    case "go":
+    case "copy":
+      return input(context, request);
+    case "listen":
+      return sound(context, request);
+    case "fit":
+      return sizes(context, request);
+    case "answer":
+    case "cancel_download":
+    case "collect_download":
+      return asks(context, request);
+    case "expect":
+    case "forget":
+      return hand(context, request);
+    case "secret":
+      return secret(context, request);
+    case "owner_list":
+    case "owner_open":
+    case "owner_front":
+    case "owner_move":
+    case "owner_close":
+      return ownerTabs(context, request);
+  }
+}
+
+class Requests {
+  private readonly pending = new Map<string, Promise<void>>();
+
+  queue(context: ScreenContext, request: Request) {
+    const run = async () => {
+      try {
+        const { message, bytes } = await dispatch(context, request);
+        context.send(message, bytes);
+      } catch (cause) {
+        const { code, message } =
+          cause instanceof ScreenError
+            ? cause
+            : new ScreenError("failed", "The browser could not complete this request.");
+        context.send({ kind: "error", id: request.id, code, message });
+      }
+    };
+    if (!("tab" in request)) return void run();
+    const key = request.tab;
+    const previous = this.pending.get(key) ?? Promise.resolve();
+    const work = previous.then(run);
+    this.pending.set(key, work);
+    void work.finally(() => {
+      if (this.pending.get(key) === work) this.pending.delete(key);
+    });
+  }
+}
+
+function serve(
+  socket: Socket,
+  manager: BrowserManager,
+  screens: ScreenTabs,
+  listeners: Set<Send>,
+  requests: Requests,
+) {
+  const reader = turpReader();
+  const controller = new AbortController();
+  const seen = new Set<number>();
+  const send: Send = (message, bytes) => {
+    if (socket.writable) socket.write(encodeMessage(message, bytes));
+  };
+  const { serverName: name, serverVersion: version } = manager.config;
+  send({ kind: "hello", version: PROTOCOL_VERSION, server: { name, version } });
+  const invalid = (id: number | null) =>
+    send({ kind: "error", id, code: "invalid", message: "Invalid request." });
+  function receive(received: Received<TurpMessage>) {
+    if (received.refusal) {
+      const { id, code } = received.refusal;
+      send({
+        kind: "error",
+        id,
+        code,
+        message: code === "unknown_kind" ? "Unknown request kind." : "Invalid request.",
+      });
+      return;
+    }
+    const { message, bytes } = received;
+    if (message.kind === "hello") {
+      if (listeners.has(send)) return invalid(null);
+      if (message.version !== PROTOCOL_VERSION) {
+        send({ kind: "error", id: null, code: "version", message: "Unsupported screens version." });
+        socket.end();
+        return;
+      }
+      listeners.add(send);
+      send({ kind: "tabs", tabs: screens.list() });
+      return;
+    }
+    if (!listeners.has(send) || seen.has(message.id)) return invalid(message.id);
+    seen.add(message.id);
+    requests.queue({ manager, screens, bytes, send, signal: controller.signal }, message);
+  }
+  socket.on("data", (chunk: Buffer) => {
+    try {
+      for (const item of reader.push(chunk)) {
+        if (!socket.writable) break;
+        receive(item);
+      }
+    } catch {
+      socket.destroy();
+    }
+  });
+  socket.on("error", () => socket.destroy());
+  socket.once("close", () => {
+    listeners.delete(send);
+    controller.abort();
+  });
+}
+
+function preparePath(runtime: string, override: string | undefined) {
+  const folder = path.resolve(runtime);
+  const file = override ?? path.join(folder, "pounce", "screens.sock");
+  if (!path.isAbsolute(file) || path.resolve(file) !== file || !file.startsWith(folder + path.sep))
+    throw new Error("The screens socket must be below XDG_RUNTIME_DIR.");
+  const uid = process.getuid?.();
+  let dir = folder;
+  for (const part of ["", ...path.relative(folder, path.dirname(file)).split(path.sep)]) {
+    dir = path.join(dir, part);
+    if (part) mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const info = lstatSync(dir);
+    if (!info.isDirectory() || info.uid !== uid || (info.mode & 0o077) !== 0)
+      throw new Error("The screens socket requires a private runtime directory.");
+  }
+  return file;
+}
+
+async function reclaim(file: string) {
+  const info = lstatSync(file, { throwIfNoEntry: false });
+  if (!info) return;
+  if (!info.isSocket() || info.uid !== process.getuid?.())
+    throw new Error("The screens socket path is occupied.");
+  const probe = createConnection(file);
+  try {
+    await once(probe, "connect");
+    throw new Error("The screens socket is already in use.");
+  } catch (cause) {
+    if (!(cause instanceof Error && "code" in cause && cause.code === "ECONNREFUSED")) throw cause;
+    if (lstatSync(file).ino !== info.ino) throw new Error("The screens socket changed.", { cause });
+    unlinkSync(file);
+  } finally {
+    probe.destroy();
+  }
+}
+
+export async function startScreens(
+  manager: BrowserManager,
+  hasSession: (session: string) => boolean,
+) {
+  const { XDG_RUNTIME_DIR: runtime, WEB_AGENT_SCREENS_SOCKET: override } = process.env;
+  if (!runtime || !path.isAbsolute(runtime)) return;
+  const file = preparePath(runtime, override);
+  await reclaim(file);
+  const listeners = new Set<Send>();
+  const sockets = new Set<Socket>();
+  const requests = new Requests();
+  const screens = new ScreenTabs(file, hasSession, (message, bytes) => {
+    for (const send of listeners) send(message, bytes);
+  });
+  const server = createServer((socket) => {
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
+    serve(socket, manager, screens, listeners, requests);
+  });
+  const ready = once(server, "listening");
+  server.listen(file);
+  await ready;
+  chmodSync(file, 0o600);
+  manager.screens = screens;
+  return () => {
+    for (const socket of sockets) socket.destroy();
+    server.close();
+  };
+}

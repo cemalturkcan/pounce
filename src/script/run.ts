@@ -1,5 +1,5 @@
 import type { Locator, Page } from "playwright-core";
-import { type BrowserManager, DRAW_WAIT_MS } from "../browser/manager.ts";
+import { type BrowserManager, checkAgentClose, DRAW_WAIT_MS } from "../browser/manager.ts";
 import { BROWSERS, checkAddress } from "../browser/browsers.ts";
 import { recordedSelectors } from "../shared/call-scope.ts";
 import { logEvent } from "../log/logger.ts";
@@ -271,7 +271,23 @@ export async function runScript(
               );
             };
         }
+        if (manager.screens && object === context && method === "newPage")
+          return () => scope.openTab();
         const ownerTab = manager.tabOf(object);
+        if (manager.screens && method === "close") {
+          if (ownerTab?.screen)
+            return (...args: unknown[]) => {
+              checkAgentClose(ownerTab);
+              ownerTab.closeReason = "agent";
+              return callMember(ownerTab.page, method, args);
+            };
+          if (object === context || object === context.browser())
+            return (...args: unknown[]) => {
+              for (const candidate of manager.listTabs())
+                if (candidate.page.context() === context) checkAgentClose(candidate);
+              return callMember(object, method, args);
+            };
+        }
         if (ownerTab?.browser === "owner") {
           if (["setContent", "bringToFront", "route", "routeFromHAR"].includes(method))
             return () => {

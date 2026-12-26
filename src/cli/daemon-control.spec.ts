@@ -36,6 +36,8 @@ async function isolatedEnv(dataDirName = "data") {
   const env = {
     ...process.env,
     HOME: home,
+    XDG_RUNTIME_DIR: home,
+    WEB_AGENT_SCREENS_SOCKET: undefined,
     XDG_CONFIG_HOME: path.join(home, ".config"),
     XDG_DATA_HOME: path.join(home, ".local", "share"),
     ...stored,

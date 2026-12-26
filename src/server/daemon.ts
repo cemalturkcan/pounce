@@ -1,3 +1,5 @@
+import { startScreens } from "../screens/socket.ts";
+import type { BrowserManager } from "../browser/manager.ts";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -43,7 +45,7 @@ type OpenBrowser = (url: string | undefined) => Promise<{ readonly [key: string]
 
 type SessionEnds = {
   deleted: (sessionId: string) => Promise<number>;
-  lost: (sessionId: string) => number;
+  lost: (sessionId: string) => number | Promise<number>;
 };
 
 type Session = {
@@ -197,12 +199,14 @@ function isInitialize(body: JsonValue | undefined): boolean {
 
 export async function startDaemon(
   config: Config,
+  manager: BrowserManager,
   createServer: () => McpServer,
   onShutdown: () => Promise<void>,
   sessionEnds: SessionEnds,
   log: Logger | undefined = activeLogger(),
   openBrowser?: OpenBrowser,
 ) {
+  let stopping = false;
   const sessions = new Map<string, Session>();
   const deleteSession = async (sessionId: string) => {
     sessions.delete(sessionId);
@@ -214,12 +218,15 @@ export async function startDaemon(
       open: sessions.size,
     });
   };
-  const loseSession = (sessionId: string | undefined, reason: "idle" | "transport closed") => {
-    if (!sessionId || !sessions.delete(sessionId)) return;
+  const loseSession = async (
+    sessionId: string | undefined,
+    reason: "idle" | "transport closed",
+  ) => {
+    if (!sessionId || !sessions.delete(sessionId) || stopping) return;
     logEvent(reason === "idle" ? "session_sweep" : "session_close", {
       session: sessionId,
       reason,
-      orphanedTabs: sessionEnds.lost(sessionId) || undefined,
+      endedTabs: (await sessionEnds.lost(sessionId)) || undefined,
       open: sessions.size,
     });
   };
@@ -299,6 +306,7 @@ export async function startDaemon(
     return rpcError(400, "Bad Request: Mcp-Session-Id header is required.");
   }
 
+  const stopScreens = await startScreens(manager, (id) => sessions.has(id));
   const httpServer = Bun.serve({
     hostname: config.host,
     port: config.port,
@@ -364,13 +372,13 @@ export async function startDaemon(
   }, SWEEP_INTERVAL_MS);
   sweep.unref();
 
-  let stopping = false;
   const shutdown = async (signal: string) => {
     if (stopping) return;
     stopping = true;
     const startedAt = Date.now();
     logEvent("daemon_shutdown", { signal, sessions: sessions.size });
     clearInterval(sweep);
+    stopScreens?.();
     void httpServer.stop(true);
     await Promise.allSettled([...sessions.values()].map((session) => session.transport.close()));
     await onShutdown();

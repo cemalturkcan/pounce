@@ -1,3 +1,4 @@
+import type { ScreenTabs } from "../screens/tabs.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Browser, BrowserContext, Frame, Locator, Page } from "playwright-core";
 import type { Config, Engine } from "../config/config.ts";
@@ -45,6 +46,7 @@ import {
   pushEvent,
   runningActions,
   type Tab,
+  type CloseReason,
   type TabAction,
   UNCLAIMED_OWNER,
 } from "./tab.ts";
@@ -64,6 +66,7 @@ const BEHIND_MARKER = "about:blank#web-agent-behind-";
 export const DRAW_WAIT_MS = 1000;
 
 export class BrowserManager {
+  screens?: ScreenTabs;
   readonly config: Config;
   private readonly lives: Record<BrowserName, BrowserLife>;
   private readonly active = new AsyncLocalStorage<BrowserLife>();
@@ -93,7 +96,14 @@ export class BrowserManager {
     };
     this.host = {
       allTabs: () => this.listTabs(),
-      pageChanged: () => this.history.changed(),
+      pageChanged: (tab) => {
+        this.history.changed();
+        this.screens?.changed(tab);
+      },
+      crashed: (tab) => {
+        if (!tab.screen) return;
+        void this.closeTab(tab.id, { reason: "crashed" }).catch(() => this.onClose(tab, "crashed"));
+      },
       closed: (tab) => this.onClose(tab),
       popupSince: (at, opener) => {
         if (
@@ -272,7 +282,8 @@ export class BrowserManager {
     life.starting = undefined;
     life.windowId = undefined;
     if (life.name === "owner") life.windowClosed = !this.shuttingDown;
-    for (const tab of this.tabs.values()) if (tab.browser === life.name) this.onClose(tab);
+    for (const tab of this.tabs.values())
+      if (tab.browser === life.name) this.onClose(tab, "browser_ended");
   }
 
   private adopt(page: Page, life: BrowserLife) {
@@ -365,6 +376,15 @@ export class BrowserManager {
 
   private popupOpened(tab: Tab, parent: Tab, during: string) {
     tab.openerId = parent.id;
+    if (parent.screen && this.screens) {
+      void this.screens
+        .opened(tab, parent)
+        .then(async () => {
+          if (!this.screens?.hasSession(tab.owner) && !survivesEnd(tab) && !tab.page.isClosed())
+            await this.closeTab(tab.id, { reason: "session_ended" });
+        })
+        .catch(() => undefined);
+    }
     pushBounded(this.openedPopups, { at: tab.createdAt, openerId: parent.id, page: tab.page }, 20);
     if (parent.browse) tab.browse = parent.browse;
     if (parent.unattended) tab.unattended = parent.unattended;
@@ -375,8 +395,13 @@ export class BrowserManager {
     );
   }
 
-  private onClose(tab: Tab) {
+  private onClose(tab: Tab, reason?: CloseReason) {
     if (!this.tabs.delete(tab.id)) return;
+    if (tab.screen) {
+      const context = tab.page.context();
+      const ended = this.shuttingDown || context.isClosed() || !context.browser()?.isConnected();
+      this.screens?.closed(tab, reason ?? tab.closeReason ?? (ended ? "browser_ended" : "page"));
+    }
     if (this.windowOpener === tab) this.windowOpener = undefined;
     for (const check of tab.popupChecks) check.finish(false);
     if (!tab.closingByTool && !this.shuttingDown)
@@ -493,7 +518,11 @@ export class BrowserManager {
     return this.byPage.get(candidate);
   }
 
-  async openTab(owner: string, browser: BrowserName = "agents") {
+  async openTab(
+    owner: string,
+    browser: BrowserName = "agents",
+    openedBy: "agent" | "owner" = "agent",
+  ) {
     const endWork = this.beginWork(owner);
     try {
       const context = await this.ensureContext(browser);
@@ -507,6 +536,14 @@ export class BrowserManager {
       const tab = blank ?? (await this.openBehind(context, owner, browser));
       tab.owner = owner;
       tab.lastSeenUrl = undefined;
+      if (this.screens) {
+        try {
+          await this.screens.opened(tab, openedBy);
+        } catch (cause) {
+          await this.closeTab(tab.id, { reason: "turp" }).catch(() => undefined);
+          throw cause;
+        }
+      }
       return tab;
     } finally {
       endWork();
@@ -602,19 +639,29 @@ export class BrowserManager {
     return error ? { ...opened, error } : opened;
   }
 
-  closeTab(id: string, options: { runBeforeUnload?: boolean } = {}) {
-    const run = this.closing.then(() => this.closeNow(id, options.runBeforeUnload ?? false));
+  closeTab(id: string, options: { runBeforeUnload?: boolean; reason?: CloseReason } = {}) {
+    const run = this.closing.then(() =>
+      this.closeNow(id, options.runBeforeUnload ?? false, options.reason ?? "agent"),
+    );
     this.closing = run.catch(() => undefined);
     return run;
   }
 
-  private async closeNow(id: string, runBeforeUnload: boolean) {
+  private async closeNow(id: string, runBeforeUnload: boolean, reason: CloseReason) {
     const tab = this.getTab(id);
+    const canClose = () => {
+      if (reason === "agent") checkAgentClose(tab);
+      return reason !== "session_ended" || !survivesEnd(tab);
+    };
+    if (!canClose()) return false;
     const context = tab.page.context();
     const open = context.pages().filter((page) => !page.isClosed());
     if (tab.browser === "agents" && open.length <= 1) await this.openKeeper(context);
+    if (!canClose()) return false;
+    tab.closeReason = reason;
     tab.closingByTool = true;
     if (runBeforeUnload && !tab.dialog && (await this.closeAskingPage(tab)) === "kept") {
+      tab.closeReason = undefined;
       tab.closingByTool = false;
       throw new ToolError(
         `Tab ${id} was not closed: the page asked to confirm leaving (unsaved changes).`,
@@ -699,7 +746,8 @@ export class BrowserManager {
   async endTabsOf(owner: string) {
     const end = async () => {
       const outcomes = await this.closeTabsOf(owner);
-      for (const { tab, failure } of outcomes) if (failure !== undefined) orphanTab(tab);
+      for (const { tab, failure } of outcomes)
+        if (failure !== undefined && !tab.screen) orphanTab(tab);
       return outcomes.filter(({ failure }) => failure === undefined).length;
     };
     if (this.workingOwners.has(owner)) this.endedOwners.set(owner, () => void end());
@@ -712,7 +760,12 @@ export class BrowserManager {
       if (script.owner === owner) script.end();
     return inSequence(owned, async (tab) => {
       try {
-        if (!tab.page.isClosed()) await this.closeTab(tab.id);
+        if (tab.owner !== owner || survivesEnd(tab)) return;
+        if (
+          !tab.page.isClosed() &&
+          (await this.closeTab(tab.id, { reason: "session_ended" })) === false
+        )
+          return;
       } catch (cause) {
         if (!tab.page.isClosed()) {
           logEvent("session_tab_close_failed", { tab: tab.id, error: messageOf(cause) }, "warn");
@@ -720,7 +773,7 @@ export class BrowserManager {
         }
       }
       return { tab, failure: undefined };
-    });
+    }).then((outcomes) => outcomes.filter((outcome) => outcome !== undefined));
   }
 
   async closeIdleOrphans(now = Date.now()) {
@@ -936,6 +989,16 @@ async function placesOf(
     shownFor: (identity: RefIdentity) => (identity.frameRef ? frames.get(identity.frameRef) : main),
     inside: (ref: string) => frames.get(ref)?.place,
   };
+}
+
+function survivesEnd(tab: Tab) {
+  return Boolean(tab.screen?.kept || tab.screen?.holder);
+}
+
+export function checkAgentClose(tab: Tab) {
+  if (tab.screen?.kept)
+    throw new ToolError("The owner kept this tab open. Only the owner may close it.");
+  if (tab.screen?.holder) throw new ToolError("The owner has this tab in hand.");
 }
 
 function orphanTab(tab: Tab) {

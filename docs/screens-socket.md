@@ -12,6 +12,8 @@ The types are in [`src/screens/messages.ts`](../src/screens/messages.ts). A samp
 - It is a Unix socket below `$XDG_RUNTIME_DIR`: `pounce/screens.sock`, or the path in `WEB_AGENT_SCREENS_SOCKET`. The
   folder has mode `0700` and the socket `0600`, so only the user who runs pounce can open it. There is no key and no port.
 - The tool `close_session_tabs` names the absolute path in its `_meta`, under `com.cemalturkcan.turp/screens`.
+- **Filled:** Only the daemon serves screens. Without an absolute `XDG_RUNTIME_DIR` it advertises no socket. The socket
+  must stay below that directory. A live socket or another file is never replaced; a stale socket is reclaimed.
 - Several programs may be connected at once. Each is told of every tab; pictures, sound and answers go to the one that
   asked for them.
 
@@ -119,6 +121,10 @@ A tab:
   pounce closes such a tab; `browser_ended`.
 - **A tab goes with its session**, unless it is kept or the owner has it. One of an ended session closes as soon as it is
   neither.
+- **Filled:** A reservation for tab ids must reach disk before any of the ids can be used. If it cannot be saved or
+  an existing reservation cannot be read, opening fails rather than risk reusing an id.
+- **Filled:** Moving from a live session is `refused`. An expired session ends like one closed by DELETE. If an
+  `open` fails to navigate, the new tab is closed instead of leaving a held tab with no answer.
 - Pounce opens no tab again after its own restart: `tabs` is empty then.
 
 | From Turp | Holds                           | Does                                                                                                                              |

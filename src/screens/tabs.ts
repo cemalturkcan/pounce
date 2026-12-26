@@ -1,0 +1,217 @@
+import { z } from "zod";
+import { parseJson } from "../shared/decode.ts";
+import { isDeepStrictEqual } from "node:util";
+import { checkAddress } from "../browser/browsers.ts";
+import type { CloseReason, ScreenTab, Tab } from "../browser/tab.ts";
+import {
+  ScreenError,
+  type Answer,
+  type RequestOf,
+  type ScreenContext,
+  type Send,
+} from "./request.ts";
+
+const details = z.object({
+  title: z.string(),
+  width: z.int().positive(),
+  height: z.int().positive(),
+});
+
+function observeScreen(report: (text: string) => void) {
+  const typed = (event: Event) => {
+    if (!event.isTrusted) return;
+    const field = event.composedPath()[0];
+    if (!(field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement)) return;
+    if (
+      field.type === "password" ||
+      /(?:^|\s)(?:current-password|new-password|one-time-code|cc-[a-z-]+)(?:$|\s)/i.test(
+        field.autocomplete,
+      )
+    )
+      report("typed");
+  };
+  addEventListener("beforeinput", typed, true);
+  addEventListener("input", typed, true);
+  if (window !== window.top) return;
+  let previous: string | undefined;
+  function update() {
+    const title = document.title;
+    if (title === previous) return;
+    previous = title;
+    report(JSON.stringify({ title, width: innerWidth, height: innerHeight }));
+  }
+  new MutationObserver(update).observe(document, {
+    subtree: true,
+    childList: true,
+    characterData: true,
+  });
+  addEventListener("resize", () => {
+    previous = undefined;
+    update();
+  });
+  update();
+}
+
+export class ScreenTabs {
+  private readonly current = new Map<string, ScreenTab>();
+  private lastHold = 0;
+
+  readonly path: string;
+  readonly hasSession: (session: string) => boolean;
+  readonly broadcast: Send;
+
+  constructor(path: string, hasSession: (session: string) => boolean, broadcast: Send) {
+    this.path = path;
+    this.hasSession = hasSession;
+    this.broadcast = broadcast;
+  }
+
+  list() {
+    return [...this.current.values()];
+  }
+
+  hold() {
+    this.lastHold += 1;
+    return { state: "held", hold: this.lastHold } as const;
+  }
+
+  async opened(tab: Tab, source: "agent" | "owner" | Tab) {
+    if (tab.screen || tab.page.isClosed()) return;
+    const parent = source === "agent" || source === "owner" ? undefined : source.screen;
+    const opened: ScreenTab["opened"] =
+      source === "agent" || source === "owner" ? { by: source } : { by: "page", opener: source.id };
+    tab.screen = {
+      opened,
+      kept: parent?.kept ?? false,
+      holder:
+        source === "owner" || parent?.holder?.state === "held"
+          ? this.hold()
+          : (parent?.holder ?? null),
+      privateTyped: false,
+      document: crypto.randomUUID(),
+      secret: parent?.secret ?? false,
+    };
+    const session = await tab.session;
+    const worldName = "pounce-screen";
+    const name = "pounceScreen";
+    session.on("Runtime.bindingCalled", (event) => {
+      if (event.name !== name || !tab.screen) return;
+      if (event.payload === "typed") {
+        if (tab.screen.holder?.state === "held" && !tab.screen.privateTyped) {
+          tab.screen.privateTyped = true;
+          this.changed(tab);
+          this.broadcast({ kind: "typed", tab: tab.id, document: tab.screen.document });
+        }
+        return;
+      }
+      const parsed = parseJson(event.payload, details);
+      if (!parsed.success) return;
+      const { title, width, height } = parsed.data;
+      tab.title = title;
+      tab.screenSize = { width, height };
+      this.changed(tab);
+    });
+    await session.send("Runtime.enable");
+    await session.send("Runtime.addBinding", { name, executionContextName: worldName });
+    await session.send("Page.addScriptToEvaluateOnNewDocument", {
+      worldName,
+      source: `(${observeScreen.toString()})(${name})`,
+      runImmediately: true,
+    });
+    const measure = async () => {
+      const {
+        cssLayoutViewport: { clientWidth: width, clientHeight: height },
+      } = await session.send("Page.getLayoutMetrics");
+      if (width > 0 && height > 0) {
+        tab.screenSize = { width, height };
+        this.changed(tab);
+      }
+    };
+    if (!tab.screenSize) await measure();
+  }
+
+  changed(tab: Tab) {
+    if (!tab.screen || !tab.screenSize || tab.page.isClosed()) return;
+    const state: ScreenTab = {
+      ...tab.screen,
+      ...tab.screenSize,
+      id: tab.id,
+      session: tab.owner,
+      browser: tab.browser,
+      title: tab.title ?? "",
+      address: tab.page.url(),
+    };
+    const previous = this.current.get(tab.id);
+    if (isDeepStrictEqual(previous, state)) return;
+    this.current.set(tab.id, state);
+    this.broadcast({ kind: previous ? "changed" : "opened", tab: state });
+  }
+
+  closed(tab: Tab, reason: CloseReason) {
+    if (this.current.delete(tab.id)) this.broadcast({ kind: "closed", tab: tab.id, reason });
+  }
+}
+
+function requireSession(screens: ScreenTabs, session: string) {
+  if (!screens.hasSession(session))
+    throw new ScreenError("unknown_session", "This session is not open.");
+}
+
+async function open(
+  { screens, manager }: ScreenContext,
+  request: RequestOf<"open">,
+): Promise<Answer> {
+  const { id, session, browser, address } = request;
+  requireSession(screens, session);
+  try {
+    await checkAddress(browser, address);
+  } catch {
+    throw new ScreenError("refused", "This address cannot be opened in this browser.");
+  }
+  requireSession(screens, session);
+  const tab = await manager.openTab(session, browser, "owner");
+  try {
+    const holder = tab.screen?.holder;
+    if (holder?.state !== "held")
+      throw new ScreenError("unknown_tab", "The tab closed while opening.");
+    await tab.page.goto(address, { waitUntil: "commit" });
+    screens.changed(tab);
+    return { message: { kind: "done", to: "open", id, tab: tab.id, hold: holder.hold } };
+  } catch (cause) {
+    if (!tab.page.isClosed()) await manager.closeTab(tab.id, { reason: "turp" });
+    throw cause;
+  }
+}
+
+export async function tabs(
+  context: ScreenContext,
+  request: RequestOf<"keep" | "close" | "open" | "move">,
+): Promise<Answer> {
+  if (request.kind === "open") return open(context, request);
+  const { manager, screens } = context;
+  const tab = manager.peekTab(request.tab);
+  if (!tab?.screen || tab.id !== request.tab || tab.closingByTool)
+    throw new ScreenError("unknown_tab", "This tab is not open.");
+  switch (request.kind) {
+    case "move":
+      requireSession(screens, request.session);
+      if (screens.hasSession(tab.owner) || !(tab.screen.kept || tab.screen.holder))
+        throw new ScreenError("refused", "Only a kept or held tab of an ended session can move.");
+      tab.owner = request.session;
+      screens.changed(tab);
+      break;
+    case "keep":
+      if (tab.screen.secret) throw new ScreenError("secret", "A secret tab cannot be kept.");
+      if (!request.kept && !tab.screen.holder && !screens.hasSession(tab.owner)) {
+        await manager.closeTab(tab.id, { reason: "turp" });
+      } else {
+        tab.screen.kept = request.kept;
+        screens.changed(tab);
+      }
+      break;
+    case "close":
+      await manager.closeTab(tab.id, { reason: "turp" });
+      break;
+  }
+  return { message: { kind: "done", to: request.kind, id: request.id } };
+}
