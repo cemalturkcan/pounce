@@ -1,0 +1,12 @@
+{
+  "from": "turp",
+  "message": {
+    "kind": "watch",
+    "id": 2,
+    "view": 2,
+    "tab": "t100001",
+    "surface": "page",
+    "format": "jpeg",
+    "width": 480
+  }
+}

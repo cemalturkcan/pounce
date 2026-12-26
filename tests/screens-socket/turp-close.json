@@ -1,0 +1,8 @@
+{
+  "from": "turp",
+  "message": {
+    "kind": "close",
+    "id": 23,
+    "tab": "t100001"
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "from": "server",
+  "message": {
+    "kind": "done",
+    "id": 9,
+    "to": "draw",
+    "format": "png",
+    "width": 1,
+    "height": 1
+  },
+  "bytes": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}

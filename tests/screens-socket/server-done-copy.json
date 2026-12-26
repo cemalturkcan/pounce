@@ -1,0 +1,9 @@
+{
+  "from": "server",
+  "message": {
+    "kind": "done",
+    "id": 9,
+    "to": "copy",
+    "text": "Çay, 2 kg"
+  }
+}

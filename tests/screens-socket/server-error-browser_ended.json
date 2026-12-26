@@ -1,0 +1,9 @@
+{
+  "from": "server",
+  "message": {
+    "kind": "error",
+    "id": 9,
+    "code": "browser_ended",
+    "message": "The browser of the owner is not running."
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "from": "server",
+  "message": {
+    "kind": "done",
+    "id": 9,
+    "to": "owner_move"
+  }
+}

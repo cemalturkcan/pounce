@@ -1,0 +1,9 @@
+{
+  "from": "server",
+  "message": {
+    "kind": "error",
+    "id": 9,
+    "code": "refused",
+    "message": "Local pages are not opened in the owner’s browser."
+  }
+}

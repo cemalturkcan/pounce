@@ -1,0 +1,17 @@
+{
+  "from": "server",
+  "message": {
+    "kind": "picture",
+    "view": 2,
+    "tab": "t100001",
+    "number": 1,
+    "document": "7F0C1D7A53A0F0E1B2C3D4E5F6A7B8C9",
+    "format": "jpeg",
+    "codec": null,
+    "width": 1,
+    "height": 1,
+    "time": 1798286400000,
+    "whole": true
+  },
+  "bytes": "/9j/4AAQSkZJRgABAgAAAQABAAD//gAQTGF2YzYzLjI0LjEwMAD/2wBDAAgEBAQEBAUFBQUFBQYGBgYGBgYGBgYGBgYHBwcICAgHBwcGBgcHCAgICAkJCQgICAgJCQoKCgwMCwsODg4RERT/xABMAAEBAAAAAAAAAAAAAAAAAAAABgEBAQAAAAAAAAAAAAAAAAAABgcQAQAAAAAAAAAAAAAAAAAAAAARAQAAAAAAAAAAAAAAAAAAAAD/wAARCAABAAEDASIAAhEAAxEA/9oADAMBAAIRAxEAPwCLAE1/f//Z"
+}

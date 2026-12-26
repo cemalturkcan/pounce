@@ -1,0 +1,9 @@
+{
+  "from": "server",
+  "message": {
+    "kind": "error",
+    "id": null,
+    "code": "invalid",
+    "message": "The JSON of the message cannot be read."
+  }
+}

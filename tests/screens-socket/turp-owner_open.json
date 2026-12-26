@@ -1,0 +1,8 @@
+{
+  "from": "turp",
+  "message": {
+    "kind": "owner_open",
+    "id": 37,
+    "address": "http://127.0.0.1:5173/"
+  }
+}

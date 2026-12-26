@@ -1,0 +1,9 @@
+{
+  "from": "server",
+  "message": {
+    "kind": "error",
+    "id": null,
+    "code": "version",
+    "message": "This server speaks version 1."
+  }
+}

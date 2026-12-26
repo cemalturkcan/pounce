@@ -1,0 +1,21 @@
+{
+  "from": "turp",
+  "message": {
+    "kind": "input",
+    "id": 9,
+    "tab": "t100001",
+    "hold": 4,
+    "document": "7F0C1D7A53A0F0E1B2C3D4E5F6A7B8C9",
+    "number": 1,
+    "surface": "page",
+    "action": {
+      "type": "pointer",
+      "phase": "down",
+      "x": 0.25,
+      "y": 0.5,
+      "button": "left",
+      "clicks": 1,
+      "modifiers": []
+    }
+  }
+}

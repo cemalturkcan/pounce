@@ -1,0 +1,30 @@
+{
+  "from": "server",
+  "message": {
+    "kind": "done",
+    "id": 9,
+    "to": "owner_list",
+    "tabs": [
+      {
+        "id": "t100009",
+        "title": "News",
+        "address": "https://news.example/today?page=2",
+        "window": 1,
+        "place": 1,
+        "front": true,
+        "sound": false,
+        "lookedAt": 1798286400000
+      },
+      {
+        "id": "t100010",
+        "title": "Radio",
+        "address": "https://radio.example/",
+        "window": 1,
+        "place": 2,
+        "front": false,
+        "sound": true,
+        "lookedAt": null
+      }
+    ]
+  }
+}

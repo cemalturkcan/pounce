@@ -1,0 +1,7 @@
+{
+  "from": "turp",
+  "message": {
+    "kind": "hello",
+    "version": 1
+  }
+}

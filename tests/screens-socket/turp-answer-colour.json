@@ -1,0 +1,14 @@
+{
+  "from": "turp",
+  "message": {
+    "kind": "answer",
+    "id": 17,
+    "tab": "t100001",
+    "hold": 4,
+    "ask": 5,
+    "answer": {
+      "type": "colour",
+      "value": "#1a5fb4"
+    }
+  }
+}

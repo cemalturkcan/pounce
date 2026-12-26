@@ -1,0 +1,12 @@
+{
+  "from": "server",
+  "message": {
+    "kind": "sound",
+    "tab": "t100001",
+    "format": "opus",
+    "rate": 48000,
+    "channels": 2,
+    "time": 1798286400000
+  },
+  "bytes": "/P/+"
+}

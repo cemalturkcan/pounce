@@ -1,0 +1,11 @@
+{
+  "from": "server",
+  "message": {
+    "kind": "hello",
+    "version": 1,
+    "server": {
+      "name": "pounce",
+      "version": "0.3.1"
+    }
+  }
+}

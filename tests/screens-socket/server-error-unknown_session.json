@@ -1,0 +1,9 @@
+{
+  "from": "server",
+  "message": {
+    "kind": "error",
+    "id": 9,
+    "code": "unknown_session",
+    "message": "No such session is open."
+  }
+}

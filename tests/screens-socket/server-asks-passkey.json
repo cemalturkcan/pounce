@@ -1,0 +1,12 @@
+{
+  "from": "server",
+  "message": {
+    "kind": "asks",
+    "tab": "t100001",
+    "document": "7F0C1D7A53A0F0E1B2C3D4E5F6A7B8C9",
+    "ask": 7,
+    "asks": {
+      "type": "passkey"
+    }
+  }
+}

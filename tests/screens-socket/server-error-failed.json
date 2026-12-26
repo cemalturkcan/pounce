@@ -1,0 +1,9 @@
+{
+  "from": "server",
+  "message": {
+    "kind": "error",
+    "id": 9,
+    "code": "failed",
+    "message": "The tab did not close."
+  }
+}

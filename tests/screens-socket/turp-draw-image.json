@@ -1,0 +1,17 @@
+{
+  "from": "turp",
+  "message": {
+    "kind": "draw",
+    "id": 35,
+    "content": "image",
+    "width": null,
+    "height": null,
+    "part": "close",
+    "mark": {
+      "type": "point",
+      "x": 0.5,
+      "y": 0.5
+    }
+  },
+  "bytes": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+}

@@ -1,0 +1,16 @@
+{
+  "from": "server",
+  "message": {
+    "kind": "asks",
+    "tab": "t100001",
+    "document": "7F0C1D7A53A0F0E1B2C3D4E5F6A7B8C9",
+    "ask": 4,
+    "asks": {
+      "type": "date",
+      "field": "date",
+      "value": "",
+      "min": "2026-01-01",
+      "max": null
+    }
+  }
+}

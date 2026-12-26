@@ -1,0 +1,10 @@
+{
+  "from": "turp",
+  "message": {
+    "kind": "open",
+    "id": 24,
+    "session": "5b0f0c6e-3f0e-4c1b-9b57-0b3a2f6d1e11",
+    "browser": "agents",
+    "address": "https://shop.example/"
+  }
+}

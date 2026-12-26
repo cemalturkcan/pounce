@@ -1,0 +1,10 @@
+{
+  "from": "server",
+  "message": {
+    "kind": "silent",
+    "view": 1,
+    "tab": "t100001",
+    "last": null,
+    "reason": "protected"
+  }
+}

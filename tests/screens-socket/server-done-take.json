@@ -1,0 +1,9 @@
+{
+  "from": "server",
+  "message": {
+    "kind": "done",
+    "id": 9,
+    "to": "take",
+    "hold": 4
+  }
+}

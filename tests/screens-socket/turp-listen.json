@@ -1,0 +1,9 @@
+{
+  "from": "turp",
+  "message": {
+    "kind": "listen",
+    "id": 6,
+    "tab": "t100001",
+    "on": true
+  }
+}

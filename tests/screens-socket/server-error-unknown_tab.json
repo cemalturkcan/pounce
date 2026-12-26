@@ -1,0 +1,9 @@
+{
+  "from": "server",
+  "message": {
+    "kind": "error",
+    "id": 9,
+    "code": "unknown_tab",
+    "message": "No tab t100001 is open."
+  }
+}

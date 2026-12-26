@@ -1,0 +1,10 @@
+{
+  "from": "turp",
+  "message": {
+    "kind": "owner_move",
+    "id": 39,
+    "tab": "t100009",
+    "window": 1,
+    "place": 2
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "from": "server",
+  "message": {
+    "kind": "picture",
+    "view": 3,
+    "tab": "t100001",
+    "number": 1,
+    "document": "7F0C1D7A53A0F0E1B2C3D4E5F6A7B8C9",
+    "format": "h264",
+    "codec": "avc1.42c01e",
+    "width": 64,
+    "height": 64,
+    "time": 1798286400000,
+    "whole": true
+  },
+  "bytes": "AAAAAWdCwB7ZBCbARAAAAwAEAAADAMg8WLkgAAAAAWjLg8sgAAABZYiECn/h8h+KAAf8UAAhwEVGYQEeuACytes1Yd5x+ugDdGICXYfhxACciAACAGAYwJjNhscdsNACPIowakIEIEiiBIQgcriAFb8NRQACEHvKK9jwAb9tOqEJGgkCbhDADABAgAEAAQDRhwpJmAGr4EA20Vs1f7Ii7gf3xpofEPD/hqA4Jxzpb7cGCDZGs1vCEACDgACAeEACQBtICY0sA3MpiBNnn79ANzFMEBvnnwxgCEvYS2Ka/EaOFU3wCWqF3Nr/8AiZyb4HwGN01smmHQcrxnrjP/XXhAELIoIAAQAwABANoELfT55F355l8mgGwqu+DAqCsnMmZH2ZiDtD8JwAl5T63/9lv1vf7Mv9cczryImmP+D4kleW1w3+DB5nd5n9h6U+kWHPWADpJtLpM6+aAtouz0rG33e+ddd33+shJDlua25wh//gggcCAr0GANexdisUHPV7zP3TPd+X/swQ4DgIxbkyAL8VmsWyx77YBjwwUA4iABcHRfiTyfAeQgssMqlvycAAh4CBp+GUfgYAAuAgHhgAGgA4A4FMkQauWA403sNChihgpVOAK3TcYSio/I/yAFAEHiHivVdCsOizMiXAyQHLYAJlenXfhhAEAB0GhAIDwDRDxAPGzkAbOj4HV2Na7QUDJMU8EHV5f4Qs5f/hiF1g/4PD+Dx8SfgLJ4Kg9JXgdMbXFfLWEQABA4BQkIAAyDWMBqchOxpAERksCUPEACV3zhAPFB1AAyPfCDf/fYYdnKAB7Yvv3gBkeU3P5LuKngB4OmM0t24GIEECEACAcg/xQxgNu33PFBn4Gd7HPMRgRT/iJFLg"
+}

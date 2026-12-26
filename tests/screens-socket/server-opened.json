@@ -1,0 +1,24 @@
+{
+  "from": "server",
+  "message": {
+    "kind": "opened",
+    "tab": {
+      "id": "t100003",
+      "session": "5b0f0c6e-3f0e-4c1b-9b57-0b3a2f6d1e11",
+      "opened": {
+        "by": "page",
+        "opener": "t100001"
+      },
+      "browser": "agents",
+      "title": "",
+      "address": "about:blank",
+      "width": 1280,
+      "height": 800,
+      "document": "7F0C1D7A53A0F0E1B2C3D4E5F6A7B8C9",
+      "privateTyped": false,
+      "kept": false,
+      "secret": false,
+      "holder": null
+    }
+  }
+}

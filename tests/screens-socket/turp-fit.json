@@ -1,0 +1,13 @@
+{
+  "from": "turp",
+  "message": {
+    "kind": "fit",
+    "id": 19,
+    "tab": "t100001",
+    "hold": 4,
+    "size": {
+      "width": 393,
+      "height": 852
+    }
+  }
+}

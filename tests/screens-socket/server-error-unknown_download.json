@@ -1,0 +1,9 @@
+{
+  "from": "server",
+  "message": {
+    "kind": "error",
+    "id": 9,
+    "code": "unknown_download",
+    "message": "No download d7 is known."
+  }
+}

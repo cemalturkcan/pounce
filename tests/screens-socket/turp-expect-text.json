@@ -1,0 +1,13 @@
+{
+  "from": "turp",
+  "message": {
+    "kind": "expect",
+    "id": 28,
+    "tab": "t100001",
+    "question": "q-18",
+    "when": {
+      "type": "text",
+      "text": "Signed in as Ada"
+    }
+  }
+}

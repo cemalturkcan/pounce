@@ -1,0 +1,15 @@
+{
+  "from": "turp",
+  "message": {
+    "kind": "answer",
+    "id": 13,
+    "tab": "t100001",
+    "hold": 4,
+    "ask": 1,
+    "answer": {
+      "type": "dialog",
+      "accept": true,
+      "text": "Ada"
+    }
+  }
+}

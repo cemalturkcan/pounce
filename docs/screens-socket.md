@@ -1,0 +1,286 @@
+# The socket for screens
+
+What a program that shows and uses the tabs of the agents says to pounce, and what pounce answers. MCP carries the tools;
+pictures, sound, input and everything the owner does with a tab go over this socket. Turp is the program it was made for,
+so the other side is called Turp here.
+
+The types are in [`src/screens/messages.ts`](../src/screens/messages.ts). A sample of each message lies in
+[`tests/screens-socket`](../tests/screens-socket); both sides are tested with them.
+
+## The way in
+
+- It is a Unix socket below `$XDG_RUNTIME_DIR`: `pounce/screens.sock`, or the path in `WEB_AGENT_SCREENS_SOCKET`. The
+  folder has mode `0700` and the socket `0600`, so only the user who runs pounce can open it. There is no key and no port.
+- The tool `close_session_tabs` names the absolute path in its `_meta`, under `com.cemalturkcan.turp/screens`.
+- Several programs may be connected at once. Each is told of every tab; pictures, sound and answers go to the one that
+  asked for them.
+
+## A message
+
+Numbers are unsigned, 32 bits, big-endian. A message is its length and its content, and the content is always the same:
+
+| Part     | Holds                                  |
+| -------- | -------------------------------------- |
+| 4 bytes  | the length of everything that follows  |
+| 4 bytes  | the length of the JSON                 |
+| the JSON | one object, UTF-8                      |
+| the rest | bytes, for the kinds below that say so |
+
+- Every object has a `kind`. All fields named here are there each time; one without a value is `null`. A field that is not
+  named here makes the message invalid.
+- When the length of the JSON does not fit into its message, nothing after it can be read: the reader closes the connection.
+- A `time` is in milliseconds since 1970. A place on a picture, `x` and `y`, is a share of its width and height from 0
+  to 1. Sizes are CSS px of the page, those of a picture its own px.
+
+## The version
+
+The version is 1. Both sides send `hello` with it as soon as they are connected, and nothing else before they have read the
+other one. When the versions differ, pounce sends the error `version` and closes the connection. A change of any kind,
+field or code gives a new version.
+
+## Requests and their answers
+
+Every message of Turp but `hello` is a request with an `id`, a whole number above 0 that is new on this connection. Each
+request is answered once, with `done` or `error`, both with its `id`. `to` in `done` is the kind of the request.
+
+- **A state counts once it is confirmed.** What a request changes is told first, to everybody, and then confirmed:
+  `changed` or `closed` comes before its `done`.
+- Requests for one tab are carried out in the order in which they came. Only `give`, `take` and `close` pass a `take` that
+  still waits.
+- An answer can take as long as it needs. There is no time limit.
+
+| Error               | Means                                                                                               |
+| ------------------- | --------------------------------------------------------------------------------------------------- |
+| `version`           | the other side speaks another version; the connection closes. `id` is `null`                        |
+| `invalid`           | the message is not as described here. `id` is `null` when it could not be read                      |
+| `unknown_kind`      | there is no such kind                                                                               |
+| `not_there_yet`     | this pounce knows the kind and cannot do it                                                         |
+| `unknown_tab`       | the tab is not open, or it is none this request may touch                                           |
+| `unknown_session`   | no such MCP session is open                                                                         |
+| `unknown_view`      | this connection watches no such view                                                                |
+| `unknown_download`  | there is no such download, or it was collected                                                      |
+| `stale`             | the `hold`, the `document`, the `number` or the `ask` is not the present one; nothing was done      |
+| `cancelled`         | a `take` that another `take`, a `give` or the end of the tab called off                             |
+| `secret`            | a secret tab is neither given back nor kept                                                         |
+| `refused`           | pounce does not do this, such as opening a local page in the owner's browser for an agent's session |
+| `browser_ended`     | the browser it is about does not run                                                                |
+| `download_complete` | the file was complete before it could be cancelled                                                  |
+| `failed`            | it was tried and did not work                                                                       |
+
+`message` says it in words, for a log. It has nothing in it that was typed or that a page shows.
+
+## Tabs
+
+After the two `hello`, pounce sends `tabs` with every tab of every session, those of ended sessions that are still open
+too, and then a `download` for each one that was not collected. From then on:
+
+| From pounce | Holds                      | When                                                                  |
+| ----------- | -------------------------- | --------------------------------------------------------------------- |
+| `tabs`      | `tabs`, a list of tabs     | once, after `hello`                                                   |
+| `opened`    | `tab`                      | a tab is new                                                          |
+| `changed`   | `tab`, whole, as it is now | any field of it has another value                                     |
+| `closed`    | `tab`, its id; `reason`    | it is gone, for good                                                  |
+| `typed`     | `tab`, `document`          | the owner typed into a password, card or code field, at the first key |
+| `front`     | `from` and `tab`, two ids  | the owner went from one tab to another in the window of a job         |
+
+A tab:
+
+| Field              | Holds                                                                                                                                   |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`               | the id that the tools use too; never used twice, not after a restart either                                                             |
+| `session`          | the MCP session it belongs to                                                                                                           |
+| `opened`           | `by`: `agent`, with a tool; `page`, with `opener`, the id of the tab whose page did it; `owner`, in the window of a job or with `open`  |
+| `browser`          | `agents` or `owner`                                                                                                                     |
+| `title`, `address` | as the browser has them, the address whole                                                                                              |
+| `width`, `height`  | of the page                                                                                                                             |
+| `document`         | names the document that is open in the tab; another one after each load, the same after a change within the page                        |
+| `privateTyped`     | the owner typed into a password, card or code field of this document                                                                    |
+| `kept`             | the owner keeps it: the end of its session does not close it                                                                            |
+| `secret`           | it is [closed for every tool](#a-secret-tab)                                                                                            |
+| `holder`           | `null` while the agents have it; `state` `taking` while the running action still ends; `state` `held` with `hold` once the owner has it |
+
+- **Which tabs.** Those a session opened, and those their pages opened. A tab of the owner is never named, and neither is one
+  that a page opened without a known opener.
+- **A tab a page opened** has the session, the holder, `kept` and `secret` of its opener from the start. One that is held
+  has a `hold` of its own.
+- **The reasons** of `closed`: `page`, the page closed itself; `agent`, a tool closed it; `owner`, in the window of a job;
+  `turp`, the request `close` or the end of keeping; `session_ended`, with its session; `crashed`, the page crashed, and
+  pounce closes such a tab; `browser_ended`.
+- **A tab goes with its session**, unless it is kept or the owner has it. One of an ended session closes as soon as it is
+  neither.
+- Pounce opens no tab again after its own restart: `tabs` is empty then.
+
+| From Turp | Holds                           | Does                                                                                                                              |
+| --------- | ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `keep`    | `tab`, `kept`                   | keeps it, or no longer                                                                                                            |
+| `close`   | `tab`                           | closes it, also one that asks before leaving, is kept or in the owner's hand                                                      |
+| `open`    | `session`, `browser`, `address` | opens the address in a new tab of this session, opened by the owner and in their hand from the start. `done` has `tab` and `hold` |
+| `move`    | `tab`, `session`                | gives a tab whose session has ended to a new one, with everything in it                                                           |
+| `go`      | `tab`, `hold`, `to`             | `back` or `reload`, for the owner                                                                                                 |
+
+## Watching
+
+| From Turp | Holds                                       | Does                                                                                                       |
+| --------- | ------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `watch`   | `view`, `tab`, `surface`, `format`, `width` | sends pictures from now on, the first one at once and whole. The same `view` again replaces what it showed |
+| `unwatch` | `view`                                      | ends it                                                                                                    |
+| `whole`   | `view`                                      | makes the next picture a whole one and sends it at once, after Turp left some out                          |
+| `listen`  | `tab`, `on`                                 | sends the sound of this tab, or no longer                                                                  |
+
+- `view` is a number Turp chooses, for one size and format of one tab. A tab is captured only while a view shows it, and
+  once for all that want the same.
+- `surface` is `page`, or `window` for the whole window of the job, only in the agents' browser. While a view shows the
+  window, pounce keeps its tab in front there and says with `front` when the owner goes to another one. The view still
+  names the first tab then, and its pictures stop until Turp watches the other one.
+- With `width` `null` the picture is unscaled and comes with every change. With a number it has this width and comes when
+  something changed, at most once a second.
+- `format` is `png`, `jpeg` or `h264`. A view in `png` gets `jpeg` while PNG cannot keep up. Each picture names what it is.
+
+| From pounce | Holds                                                                                      | Bytes           |
+| ----------- | ------------------------------------------------------------------------------------------ | --------------- |
+| `picture`   | `view`, `tab`, `number`, `document`, `format`, `codec`, `width`, `height`, `time`, `whole` | the picture     |
+| `silent`    | `view`, `tab`, `last`, the time of the last picture or `null`, `reason`                    | none            |
+| `sound`     | `tab`, `format` (`opus`), `rate`, `channels`, `time`                                       | one Opus packet |
+
+- `number` counts the pictures of a view from 1. PNG and JPEG are always `whole`. H.264 is Annex B, one picture for each
+  message; a whole one has its parameter sets before it and names its `codec` for WebCodecs, the others have `null` there.
+- **Nothing is queued.** While Turp reads slower than pictures come, pounce leaves out all but the newest, and the next one
+  is whole.
+- When nothing moves nothing is sent, and that is no fault. `silent` says that no picture can come: `source`, the page or
+  the browser gives none; `protected`, the browser does not let it be captured. The next picture ends it.
+- Sound comes from tabs of the agents' browser alone; `listen` for one of the owner's is `refused`.
+
+## The owner's hand on a tab
+
+| From Turp | Holds                                                    | Does                                                                                                                                  |
+| --------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `take`    | `tab`                                                    | ends the running action between two steps, releases keys and buttons, closes the tab for tools, recorders and logs. `done` has `hold` |
+| `give`    | `tab`                                                    | gives it back to the agents, or calls off a `take` that still waits                                                                   |
+| `input`   | `tab`, `hold`, `document`, `number`, `surface`, `action` | one thing the owner did                                                                                                               |
+| `answer`  | `tab`, `hold`, `ask`, `answer`                           | answers what the page [asks](#what-a-page-asks)                                                                                       |
+| `copy`    | `tab`, `hold`                                            | `done` has `text`, the selected text, empty without any                                                                               |
+| `fit`     | `tab`, `hold`, `size`                                    | gives the page this `width` and `height` for a while, with `null` the size it had                                                     |
+
+- **Taking.** The tab is `taking` until the action has ended; no new one of an agent begins there. When it cannot be ended,
+  `take` has no answer yet. `take` once more tries again and gets the answer; the one before is `cancelled`. After `give` the
+  agents have the tab as before, and the waiting `take` is `cancelled`.
+- **`hold`** is a number that is new with each confirmed `take`, also when the owner already had the tab. What comes with an
+  older one is `stale`.
+- **`input` is looked at once more when it is carried out:** the tab is held with this `hold`, the `document` is the present
+  one, and `number` is higher than the last one of this `hold`. Otherwise it is `stale`, nothing reaches the page, and
+  nothing is tried again. `done` means that the browser has it.
+- Giving back, a `hold` that ends and a connection that ends release every key and button that is still down.
+
+An `action` by its `type`:
+
+| `type`    | Holds                                                                                                                                                                                                |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pointer` | `phase` (`move`, `down`, `up`), `x`, `y`, `button` (`none`, `left`, `middle`, `right`; of a move the one that is down), `clicks` (2 for the second press of a double one, 0 for a move), `modifiers` |
+| `wheel`   | `x`, `y`, `deltaX` and `deltaY` in CSS px, `modifiers`                                                                                                                                               |
+| `key`     | `phase` (`down`, `up`), `key` and `code` as a `KeyboardEvent` has them, `repeat`, `modifiers`                                                                                                        |
+| `text`    | `text`, finished: letters of a phone's keyboard, composed ones and what is pasted                                                                                                                    |
+
+`modifiers` is a list of `alt`, `control`, `meta` and `shift`. A page that is shown as on a phone gets the pointer as a
+touch.
+
+### When the owner has done it
+
+| From   | Kind       | Holds                                                                                                       |
+| ------ | ---------- | ----------------------------------------------------------------------------------------------------------- |
+| Turp   | `expect`   | `tab`, `question`, an id of Turp, and `when`: `type` `address` with `address`, or `type` `text` with `text` |
+| Turp   | `forget`   | `question`: it is over. One that is not known is confirmed too                                              |
+| pounce | `happened` | `tab`, `question`                                                                                           |
+
+An address holds when the page has the same origin and its path is the same or lies below; what follows `?` counts only when
+the address names it. A text holds when the page shows it, in a frame too. What holds already is told at once. `happened`
+comes once, and the question is forgotten with it. `expect` for a secret tab is `secret`.
+
+### A secret tab
+
+`secret` with `tab` closes the tab, and every tab its pages open from then on, for all tools, pictures of tools, recorders and
+logs of every session until it is gone. It is confirmed once this holds, and nothing takes it back: `give` and `keep` are
+answered with the error `secret`. It says nothing about who holds the tab. Only views, input and `close` still reach it. A
+tab that cannot be closed stays shut.
+
+## What a page asks
+
+| From pounce | Holds                                                                           |
+| ----------- | ------------------------------------------------------------------------------- |
+| `asks`      | `tab`, `document`, `ask`, a number that is new for each, and `asks`, what it is |
+| `asked`     | `tab`, `ask`: it is over, whoever answered it, or the page went on              |
+
+| `type` in `asks` | Holds                                                                                                | `answer` holds, with the same `type`                        |
+| ---------------- | ---------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| `dialog`         | `dialog` (`alert`, `confirm`, `prompt`, `beforeunload`), `message`, `value`, what stands in a prompt | `accept`; `text` for a prompt, else `null`                  |
+| `file`           | `accept` as the page gave it, `multiple`, `folder`                                                   | `paths`, absolute, on this machine; empty for none          |
+| `list`           | `multiple`, `options` with `label`, `group`, `disabled`, `chosen`                                    | `chosen`, the positions in `options` from 0                 |
+| `date`           | `field` (`date`, `datetime-local`, `month`, `time`, `week`), `value`, `min`, `max`                   | `value`, as the field has it; empty to clear it             |
+| `colour`         | `value`, such as `#1a5fb4`                                                                           | `value`                                                     |
+| `permission`     | `wants`: `camera`, `microphone`, `location`, `notifications`                                         | nothing: pounce has refused it, and `asked` follows at once |
+| `passkey`        |                                                                                                      | nothing: it needs the key at the PC                         |
+| `app`            | `link`                                                                                               | nothing: no app is opened                                   |
+
+- The file at a path is given to the site as it is, under its own name.
+- While the agents have the tab they answer with their tools, and `asks` is only shown: there is no `hold` to answer with.
+- What a page prints comes as a `download`, a PDF.
+
+### Downloads
+
+| From   | Kind               | Holds                                                                                                           |
+| ------ | ------------------ | --------------------------------------------------------------------------------------------------------------- |
+| pounce | `download`         | `download`, its id; `tab`, `session`, `name`, `state`, `received` and `size` in bytes, `path`, `held`, `secret` |
+| Turp   | `cancel_download`  | `download`: ends it and leaves no file. `download_complete` when it was faster                                  |
+| Turp   | `collect_download` | `download`: Turp has taken the file away, or does not want it, and pounce forgets it. One on its way is ended   |
+
+- `state` is `running`, `complete`, `broken` or `cancelled`. It is told with each change of the state, and while it runs at most
+  once a second. `size` is `null` while the site does not say it.
+- `path` is there only when it is `complete`. The file is Turp's then, to move away.
+- `held` and `secret` say how the tab was when the download began, because the tab can be gone.
+- One that is on its way when its tab closes is `broken`, without a file.
+
+## A copy as a picture
+
+`draw` draws what stands in its bytes, out of sight, without scripts and without a network, and `done` has the picture as PNG
+in its bytes, with `format`, `width` and `height`. It is a tab in no list.
+
+| Field             | Holds                                                                                                                                                      |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `content`         | `html`, a page in one file; `svg`; `image`, any picture the browser can show                                                                               |
+| `width`, `height` | the size it is drawn in. `null` for the size of the picture itself, and for the height of a page that is as high as what stands in it                      |
+| `part`            | `whole`, all of it with the mark; `close`, the marked place in twice the px with some room around it, at least 400 × 300 of its px. `close` needs a `mark` |
+| `mark`            | `null`; `type` `point` with `x`, `y`; `area` with `x`, `y`, `width`, `height`; `lines` with `from`, `to`                                                   |
+
+- The mark is a ring around a point, a line around an area, and for `lines` a line around the blocks whose `data-source`,
+  such as `12-14`, has one of these lines. It covers none of them. For a point the close picture shows the element that
+  stands there.
+- A part of a page that was scrolled has `data-turp-scroll` with how far, left and top in CSS px: `data-turp-scroll="0 40"`.
+  Pounce scrolls it there before it draws.
+- What cannot be drawn is `failed`; a `close` without a mark is `invalid`.
+
+## The owner's own tabs
+
+Only over this socket, and only on the owner's word; the MCP tools refuse all of it. `unknown_tab` is the answer for a tab of an
+agent.
+
+| From Turp     | Holds                        | Does                                                                                                                            |
+| ------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `owner_list`  |                              | `done` has `tabs`, each with `id`, `title`, `address`, `window`, `place` from 1, `front`, `sound`, `lookedAt`, a time or `null` |
+| `owner_open`  | `address`                    | opens it in front of the owner, a local page too, and starts the browser when it does not run                                   |
+| `owner_front` | `tab`                        | brings it forward                                                                                                               |
+| `owner_move`  | `tab`, `window`, `place`     | moves it there                                                                                                                  |
+| `owner_close` | `tab`, `address` of the list | looks once more and closes, in one step. `done` has `title`, `address` and `stayed`, `null` when it is closed                   |
+
+`stayed` is `typed`, `transfer`, `in_use` or `unknown`, or `changed` when the tab is gone or has another address than the list
+said; `title` and `address` are those of now then, or the last known ones. Turp closes several one after the other, so what
+was not sent yet is not closed when the owner says stop. Without a running browser all but `owner_open` are `browser_ended`.
+
+## When the connection ends
+
+| Ends with it                                                                                     | Stays                                                 |
+| ------------------------------------------------------------------------------------------------ | ----------------------------------------------------- |
+| views, listening, what is expected, a `take` that waits, keys that are down, the size of a `fit` | tabs, a confirmed `hold`, `kept`, `secret`, downloads |
+
+No tab is opened, closed or given back by it. Turp connects again, reads `tabs` and compares; what it wants to watch, hear and
+expect it says anew. An `input` or another request without an answer is not sent again.
+
+When pounce itself ends, all of this is gone with its browsers, and `tabs` is empty at the next start.

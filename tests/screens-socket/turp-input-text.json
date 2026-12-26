@@ -1,0 +1,16 @@
+{
+  "from": "turp",
+  "message": {
+    "kind": "input",
+    "id": 12,
+    "tab": "t100001",
+    "hold": 4,
+    "document": "7F0C1D7A53A0F0E1B2C3D4E5F6A7B8C9",
+    "number": 4,
+    "surface": "page",
+    "action": {
+      "type": "text",
+      "text": "İğne Şışı Çözüğü"
+    }
+  }
+}

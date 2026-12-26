@@ -1,0 +1,19 @@
+{
+  "from": "turp",
+  "message": {
+    "kind": "draw",
+    "id": 32,
+    "content": "html",
+    "width": 1280,
+    "height": 800,
+    "part": "whole",
+    "mark": {
+      "type": "area",
+      "x": 0.1,
+      "y": 0.2,
+      "width": 0.3,
+      "height": 0.1
+    }
+  },
+  "bytes": "PCFkb2N0eXBlIGh0bWw+PHRpdGxlPlNob3A8L3RpdGxlPjxtYWluIGRhdGEtdHVycC1zY3JvbGw9IjAgNDAiPsOHYXk8L21haW4+"
+}

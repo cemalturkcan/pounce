@@ -1,0 +1,14 @@
+{
+  "from": "turp",
+  "message": {
+    "kind": "answer",
+    "id": 14,
+    "tab": "t100001",
+    "hold": 4,
+    "ask": 2,
+    "answer": {
+      "type": "file",
+      "paths": ["/home/ada/photo.jpg"]
+    }
+  }
+}

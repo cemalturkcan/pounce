@@ -1,0 +1,11 @@
+{
+  "from": "server",
+  "message": {
+    "kind": "done",
+    "id": 9,
+    "to": "owner_close",
+    "title": "News",
+    "address": "https://news.example/today?page=2",
+    "stayed": null
+  }
+}

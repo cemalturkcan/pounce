@@ -1,0 +1,8 @@
+{
+  "from": "server",
+  "message": {
+    "kind": "closed",
+    "tab": "t100001",
+    "reason": "owner"
+  }
+}

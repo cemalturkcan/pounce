@@ -1,0 +1,8 @@
+{
+  "from": "turp",
+  "message": {
+    "kind": "cancel_download",
+    "id": 30,
+    "download": "d7"
+  }
+}

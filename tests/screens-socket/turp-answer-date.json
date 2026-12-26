@@ -1,0 +1,14 @@
+{
+  "from": "turp",
+  "message": {
+    "kind": "answer",
+    "id": 16,
+    "tab": "t100001",
+    "hold": 4,
+    "ask": 4,
+    "answer": {
+      "type": "date",
+      "value": "2026-12-26"
+    }
+  }
+}

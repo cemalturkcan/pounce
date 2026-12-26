@@ -1,0 +1,13 @@
+{
+  "from": "turp",
+  "message": {
+    "kind": "draw",
+    "id": 34,
+    "content": "svg",
+    "width": null,
+    "height": null,
+    "part": "whole",
+    "mark": null
+  },
+  "bytes": "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyIiBoZWlnaHQ9IjIiLz4="
+}

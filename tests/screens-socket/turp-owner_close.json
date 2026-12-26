@@ -1,0 +1,9 @@
+{
+  "from": "turp",
+  "message": {
+    "kind": "owner_close",
+    "id": 40,
+    "tab": "t100009",
+    "address": "https://news.example/today?page=2"
+  }
+}

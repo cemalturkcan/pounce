@@ -1,0 +1,9 @@
+{
+  "from": "server",
+  "message": {
+    "kind": "error",
+    "id": 9,
+    "code": "download_complete",
+    "message": "Download d7 is complete."
+  }
+}

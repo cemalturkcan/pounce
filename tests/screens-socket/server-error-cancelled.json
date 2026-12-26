@@ -1,0 +1,9 @@
+{
+  "from": "server",
+  "message": {
+    "kind": "error",
+    "id": 9,
+    "code": "cancelled",
+    "message": "The take was called off by give."
+  }
+}

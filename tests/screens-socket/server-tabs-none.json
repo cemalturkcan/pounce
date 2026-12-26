@@ -1,0 +1,7 @@
+{
+  "from": "server",
+  "message": {
+    "kind": "tabs",
+    "tabs": []
+  }
+}

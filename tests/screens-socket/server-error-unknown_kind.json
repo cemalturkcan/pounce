@@ -1,0 +1,9 @@
+{
+  "from": "server",
+  "message": {
+    "kind": "error",
+    "id": 9,
+    "code": "unknown_kind",
+    "message": "Unknown kind dance."
+  }
+}

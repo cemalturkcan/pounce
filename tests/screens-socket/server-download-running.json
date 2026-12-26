@@ -1,0 +1,16 @@
+{
+  "from": "server",
+  "message": {
+    "kind": "download",
+    "download": "d7",
+    "tab": "t100001",
+    "session": "5b0f0c6e-3f0e-4c1b-9b57-0b3a2f6d1e11",
+    "name": "invoice.pdf",
+    "state": "running",
+    "received": 12600000,
+    "size": 48300000,
+    "path": null,
+    "held": false,
+    "secret": false
+  }
+}

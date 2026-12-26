@@ -1,0 +1,8 @@
+{
+  "from": "server",
+  "message": {
+    "kind": "front",
+    "from": "t100001",
+    "tab": "t100003"
+  }
+}

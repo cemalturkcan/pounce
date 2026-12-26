@@ -1,0 +1,8 @@
+{
+  "from": "server",
+  "message": {
+    "kind": "asked",
+    "tab": "t100001",
+    "ask": 1
+  }
+}

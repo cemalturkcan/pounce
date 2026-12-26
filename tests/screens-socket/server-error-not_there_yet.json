@@ -1,0 +1,9 @@
+{
+  "from": "server",
+  "message": {
+    "kind": "error",
+    "id": 9,
+    "code": "not_there_yet",
+    "message": "draw is not there yet."
+  }
+}

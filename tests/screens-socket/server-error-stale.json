@@ -1,0 +1,9 @@
+{
+  "from": "server",
+  "message": {
+    "kind": "error",
+    "id": 9,
+    "code": "stale",
+    "message": "Hold 3 is over; it is 4 now."
+  }
+}
