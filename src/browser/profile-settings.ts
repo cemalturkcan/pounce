@@ -25,13 +25,14 @@ export const PERMISSION_NAMES = [
 type PermissionName = (typeof PERMISSION_NAMES)[number];
 
 type PermissionSession = {
-  send(method: "Browser.resetPermissions"): Promise<object>;
+  send(method: "Browser.resetPermissions", params: { browserContextId?: string }): Promise<object>;
   send(
     method: "Browser.setPermission",
     params: {
       permission: { name: string; sysex?: boolean };
       setting: "granted";
       origin: string;
+      browserContextId?: string;
     },
   ): Promise<object>;
 };
@@ -47,12 +48,20 @@ const describePermission = (name: PermissionName) => {
   return [{ name }];
 };
 
-const allowOn = (session: PermissionSession, origin: string, names: PermissionName[]) =>
-  names
-    .flatMap(describePermission)
-    .map((permission) =>
-      session.send("Browser.setPermission", { permission, setting: "granted", origin }),
-    );
+const allowOn = (
+  session: PermissionSession,
+  origin: string,
+  names: PermissionName[],
+  browserContextId?: string,
+) =>
+  names.flatMap(describePermission).map((permission) =>
+    session.send("Browser.setPermission", {
+      permission,
+      setting: "granted",
+      origin,
+      browserContextId,
+    }),
+  );
 
 type HttpCredential = { origin: string; secret: string; username: string; password: string };
 
@@ -89,10 +98,20 @@ export class ProfileSettings {
   private readonly localOrigins = new Set<string>();
   private readonly held = new Map<string, { origin: string; names: PermissionName[] }>();
   private readonly sessions = new WeakMap<object, Promise<PermissionSession>>();
+  private readonly contexts = new Map<BrowserContext, string | undefined>();
 
-  async apply(context: BrowserContext) {
+  async apply(context: BrowserContext, id?: string) {
+    this.contexts.set(context, id);
     if (this.credentials.size) await this.applyCredentials(context);
-    await this.regrant(context);
+    await this.regrant(context, [id]);
+  }
+
+  forget(context: BrowserContext) {
+    this.contexts.delete(context);
+  }
+
+  private get ids() {
+    return this.contexts.size ? [...this.contexts.values()] : [undefined];
   }
 
   private browserSession(context: PermissionTarget) {
@@ -108,20 +127,26 @@ export class ProfileSettings {
   // Playwright's grantPermissions denies every permission of the origin that it does not name.
   private async allow(context: PermissionTarget, origin: string, names: PermissionName[]) {
     const session = await this.browserSession(context);
-    await Promise.all(allowOn(session, origin, names));
+    await Promise.all(this.ids.flatMap((id) => allowOn(session, origin, names, id)));
   }
 
   // One batch on one session: Chrome carries out the messages in order, so no other change gets in between.
-  private async regrant(context: PermissionTarget) {
+  private async regrant(context: PermissionTarget, ids = this.ids) {
     const session = await this.browserSession(context);
-    await Promise.all([
-      session.send("Browser.resetPermissions"),
-      ...[...this.grants].flatMap(([origin, names]) => allowOn(session, origin, [...names])),
-      ...[...this.localOrigins].flatMap((origin) =>
-        allowOn(session, origin, ["local-network-access"]),
-      ),
-      ...[...this.held.values()].flatMap(({ origin, names }) => allowOn(session, origin, names)),
-    ]);
+    const allowed = [
+      ...[...this.grants].map(([origin, names]) => ({ origin, names: [...names] })),
+      ...[...this.localOrigins].map((origin) => ({
+        origin,
+        names: ["local-network-access" as const],
+      })),
+      ...this.held.values(),
+    ];
+    await Promise.all(
+      ids.flatMap((id) => [
+        session.send("Browser.resetPermissions", { browserContextId: id }),
+        ...allowed.flatMap(({ origin, names }) => allowOn(session, origin, names, id)),
+      ]),
+    );
   }
 
   async hold(context: PermissionTarget, holder: string, origin: string, names: PermissionName[]) {
@@ -171,13 +196,16 @@ export class ProfileSettings {
     return [...this.grants].map(([origin, names]) => ({ origin, names: [...names] }));
   }
 
-  private applyCredentials(context: BrowserContext) {
-    return context.setHTTPCredentials(
-      [...this.credentials.values()].map(({ origin, username, password }) => ({
-        origin,
-        username,
-        password,
-      })),
+  private async applyCredentials(changed: BrowserContext) {
+    const credentials = [...this.credentials.values()].map(({ origin, username, password }) => ({
+      origin,
+      username,
+      password,
+    }));
+    await Promise.all(
+      [...new Set([changed, ...this.contexts.keys()])].map((context) =>
+        context.setHTTPCredentials(credentials),
+      ),
     );
   }
 

@@ -1,5 +1,5 @@
 import { AgentWork, INTERRUPTED, OWNER_HAS_TAB, trackPress } from "../screens/holder.ts";
-import type { Locator, Page } from "playwright-core";
+import type { BrowserContext, Locator, Page } from "playwright-core";
 import { type BrowserManager, checkAgentClose, DRAW_WAIT_MS } from "../browser/manager.ts";
 import { visibleRequests } from "../browser/network.ts";
 import { BROWSERS, checkAddress } from "../browser/browsers.ts";
@@ -188,21 +188,25 @@ export async function runScript(
     return drive(found);
   };
 
+  const openTab = async (url?: string, choice = "agents", beside?: BrowserContext) => {
+    const chosen = z.enum([...BROWSERS, "clean"]).parse(choice);
+    const browser = chosen === "clean" ? "agents" : chosen;
+    await checkAddress(browser, url ?? "about:blank");
+    const place = { address: url, clean: chosen === "clean", beside };
+    const created = drive(await manager.openTab(owner, browser, "agent", place));
+    opened.add(created);
+    if (url) await created.page.goto(url, { waitUntil: "domcontentloaded" });
+    if (!(await manager.untilDrawn(created)))
+      log(
+        `Note: ${created.id} had not drawn a frame within ${DRAW_WAIT_MS / 1000} s after openTab, so it may miss the first action; check that action's effect.`,
+      );
+    return created.page;
+  };
+
   const scope = {
     tab: (id: string) => drive(manager.getTab(id)).page,
     tabId: (page: Page) => manager.tabOf(page)?.id,
-    openTab: async (url?: string, choice = "agents") => {
-      const browser = z.enum(BROWSERS).parse(choice);
-      await checkAddress(browser, url ?? "about:blank");
-      const created = drive(await manager.openTab(owner, browser));
-      opened.add(created);
-      if (url) await created.page.goto(url, { waitUntil: "domcontentloaded" });
-      if (!(await manager.untilDrawn(created)))
-        log(
-          `Note: ${created.id} had not drawn a frame within ${DRAW_WAIT_MS / 1000} s after openTab, so it may miss the first action; check that action's effect.`,
-        );
-      return created.page;
-    },
+    openTab: (url?: string, choice?: string) => openTab(url, choice),
     closeTab: (candidate: Page | string) => manager.closeTab(pageOf(candidate).id),
     ref: (ref: string, page?: Page | string) => refs.locate(pageOf(page), ref),
     snapshot: async (
@@ -333,7 +337,7 @@ export async function runScript(
             };
         }
         if (manager.screens && object === context && method === "newPage")
-          return () => scope.openTab();
+          return () => openTab(undefined, "agents", context);
         const ownerTab = manager.tabOf(object);
         if (ownerTab?.screen && method === "requests") return () => visibleRequests(ownerTab);
         if (manager.screens && method === "close") {
@@ -361,6 +365,15 @@ export async function runScript(
               return callMember(ownerTab.page, method, args);
             };
         }
+        if (ownerTab && object === ownerTab.page && method === "goto")
+          return async (...args: unknown[]) => {
+            if (await manager.sharesCookiesWithLocal(ownerTab, z.string().parse(args[0])))
+              throw new ToolError(
+                "This tab has the cookies all sessions share, and local addresses have cookies of their own for each session.",
+                "Open the address with openTab(url).",
+              );
+            return callMember(ownerTab.page, method, args);
+          };
         const checked = refs.replacement(object, method);
         if (checked) return checked;
         const main =

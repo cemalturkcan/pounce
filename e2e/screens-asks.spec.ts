@@ -1,0 +1,671 @@
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import type { ServerMessage } from "../src/screens/messages.ts";
+import { useMcpHarness } from "../tests/mcpHarness.ts";
+import { connectPeer, type Peer, serveScreens, takeTab } from "./screens-peer.ts";
+
+const harness = useMcpHarness({ name: "asks" });
+let stop: (() => void) | undefined;
+let site: Bun.Server<undefined>;
+let frames: Bun.Server<undefined>;
+let release = Promise.withResolvers<void>();
+
+const PAGE = `<!doctype html><title>Asks</title><meta charset="utf-8">
+<p id="out"></p>
+<script>
+  const say = (text) => { document.getElementById("out").textContent = text; };
+  addEventListener("input", (event) => { document.body.dataset.input = event.target.id; });
+  addEventListener("change", (event) => { document.body.dataset.change = event.target.id; });
+</script>
+<button id="alert" onclick="alert('Careful'); say('alerted')">Alert</button>
+<button id="confirm" onclick="say(String(confirm('Sure?')))">Confirm</button>
+<button id="prompt" onclick="say(String(prompt('Name?', 'Ada')))">Prompt</button>
+<button id="leave" onclick="onbeforeunload = (event) => event.preventDefault()">Ask to stay</button>
+<input id="file" type="file" accept="image/png,.txt" oncancel="say('cancelled')">
+<input id="files" type="file" multiple>
+<input id="folder" type="file" webkitdirectory>
+<select id="list"><option>None</option><optgroup label="Fruit"><option value="a">Apple</option>
+<option value="b" disabled>Banana</option></optgroup><option hidden>Hidden</option><option value="c">Cherry</option></select>
+<button id="show" onclick="document.getElementById('date').showPicker()">Pick a day</button>
+<input id="date" type="date" value="2026-12-26" min="2026-12-01" max="2026-12-31">
+<input id="colour" type="color" value="#1a5fb4">
+<button id="camera" onclick="navigator.mediaDevices.getUserMedia({video:true,audio:true}).then(()=>say('camera'),(e)=>say(e.name))">Camera</button>
+<button id="screen" onclick="navigator.mediaDevices.getDisplayMedia({preferCurrentTab:true}).then(()=>say('screen'),(e)=>say(e.name))">Screen</button>
+<button id="place" onclick="navigator.geolocation.getCurrentPosition(()=>say('place'),(e)=>say('code '+e.code))">Place</button>
+<button id="notify" onclick="Notification.requestPermission().then(say)">Notify</button>
+<button id="passkey" onclick="window.asking = new AbortController(); navigator.credentials.get({signal: asking.signal, publicKey:{challenge:new Uint8Array(16), userVerification:'discouraged'}}).catch((e)=>say(e.name))">Passkey</button>
+<a id="app" href="foo-app://open/1">App</a>
+<a id="app-tab" href="foo-app://open/2" target="_blank">App in a tab</a>
+<button id="app-open" onclick="window.open('foo-app://open/3')">App by script</button>
+<button id="app-here" onclick="location.href = 'foo-app://open/4'">App here</button>
+<a id="app-sent" href="/to-app">App by the server</a>
+<button id="print" onclick="document.title = 'Bill 7/2026'; print(); say('printed')">Print</button>
+<a id="slow" href="/slow">Slow file</a>
+<a id="quick" href="/quick">Quick file</a>
+<a id="quick-tab" href="/quick" target="_blank">Quick file in a tab</a>`;
+
+const attachment = (name: string) => ({
+  "content-type": "application/octet-stream",
+  "content-disposition": `attachment; filename="${name}"`,
+});
+
+beforeAll(async () => {
+  frames = Bun.serve({
+    hostname: "127.0.0.2",
+    port: 0,
+    fetch: () => new Response(PAGE, { headers: { "content-type": "text/html" } }),
+  });
+  site = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const { pathname } = new URL(request.url);
+      if (pathname === "/quick")
+        return new Response("quick bytes", { headers: attachment("quick.bin") });
+      if (pathname === "/slow") {
+        const { promise } = release;
+        return new Response(
+          new ReadableStream({
+            async start(controller) {
+              controller.enqueue(new Uint8Array(4096));
+              await promise;
+              controller.enqueue(new Uint8Array(4096));
+              controller.close();
+            },
+          }),
+          { headers: attachment("slow.bin") },
+        );
+      }
+      if (pathname === "/to-app")
+        return new Response(null, { status: 302, headers: { location: "foo-app://open/5" } });
+      if (pathname === "/framed")
+        return new Response(
+          `<title>Framed</title><iframe src="http://127.0.0.2:${frames.port}/" width="900" height="600"></iframe>`,
+          { headers: { "content-type": "text/html" } },
+        );
+      return new Response(PAGE, { headers: { "content-type": "text/html" } });
+    },
+  });
+  stop = await serveScreens(harness);
+});
+
+afterAll(async () => {
+  release.resolve();
+  stop?.();
+  await site.stop(true);
+  await frames.stop(true);
+});
+
+async function open(route = "") {
+  const address = site.url.href + route;
+  const target = await harness.deps.manager.openTab("stdio", "agents", "agent", { address });
+  const { page, id: tab } = target;
+  await page.goto(address);
+  const peer = await connectPeer(harness);
+  const said = (text: string) =>
+    page.waitForFunction((wanted) => document.getElementById("out")?.textContent === wanted, text);
+  return { target, page, tab, peer, said, take: (id = 1) => takeTab(peer, tab, id) };
+}
+
+type Asks = Extract<ServerMessage, { kind: "asks" }>;
+type AskType = Asks["asks"]["type"];
+
+async function asked<Type extends AskType>(peer: Peer, tab: string, type: Type) {
+  const message = await peer.next(
+    (m) => m.kind === "asks" && m.tab === tab && m.asks.type === type,
+  );
+  if (message.kind !== "asks" || message.asks.type !== type) throw new Error("No ask");
+  return message;
+}
+
+const over = (peer: Peer, ask: number) => peer.next((m) => m.kind === "asked" && m.ask === ask);
+
+async function downloaded(
+  peer: Peer,
+  tab: string,
+  state: Extract<ServerMessage, { kind: "download" }>["state"],
+) {
+  const message = await peer.next(
+    (m) => m.kind === "download" && m.state === state && m.tab === tab,
+  );
+  if (message.kind !== "download") throw new Error("No download");
+  return message;
+}
+
+test("a dialog is answered by the owner alone and told as over before the confirmation", async () => {
+  const { page, tab, peer, take, said } = await open();
+  const hold = await take();
+  void page.click("#confirm").catch(() => undefined);
+  const { ask, asks } = await asked(peer, tab, "dialog");
+  expect(asks).toEqual({ type: "dialog", dialog: "confirm", message: "Sure?", value: "" });
+  expect((await harness.call("dialog", { tab, action: "dismiss" })).text).toMatch(/owner has/i);
+  const answer = { type: "dialog", accept: true, text: null } as const;
+  peer.send({ kind: "answer", id: 2, tab, hold, ask, answer });
+  expect(await peer.next((m) => m.kind === "asked" || m.kind === "done")).toEqual({
+    kind: "asked",
+    tab,
+    ask,
+  });
+  expect(await peer.done(2)).toEqual({ kind: "done", id: 2, to: "answer" });
+  await said("true");
+});
+
+test("a prompt gets the owner's text", async () => {
+  const { page, tab, peer, take, said } = await open();
+  const hold = await take();
+  void page.click("#prompt").catch(() => undefined);
+  const { ask, asks } = await asked(peer, tab, "dialog");
+  expect(asks).toMatchObject({ dialog: "prompt", message: "Name?", value: "Ada" });
+  const answer = { type: "dialog", accept: true, text: "Grace" } as const;
+  peer.send({ kind: "answer", id: 2, tab, hold, ask, answer });
+  await peer.done(2);
+  await said("Grace");
+});
+
+test("leaving a page that asks to stay is the owner's decision", async () => {
+  const { page, tab, peer, take } = await open();
+  await page.click("#leave");
+  const hold = await take();
+  peer.send({ kind: "go", id: 2, tab, hold, to: "reload" });
+  const { ask, asks } = await asked(peer, tab, "dialog");
+  expect(asks).toMatchObject({ dialog: "beforeunload" });
+  expect(await peer.done(2)).toMatchObject({ kind: "done", to: "go" });
+  const loaded = page.waitForEvent("load");
+  const answer = { type: "dialog", accept: true, text: null } as const;
+  peer.send({ kind: "answer", id: 3, tab, hold, ask, answer });
+  await peer.done(3);
+  await loaded;
+});
+
+test("a press that opens a dialog is confirmed while the dialog is open", async () => {
+  const { page, tab, peer, take, said } = await open();
+  const hold = await take();
+  peer.send({ kind: "watch", id: 2, tab, view: 1, surface: "page", format: "jpeg", width: null });
+  const picture = await peer.next((m) => m.kind === "picture");
+  if (picture.kind !== "picture") throw new Error("No picture");
+  const box = await page.locator("#alert").boundingBox();
+  const size = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+  if (!box) throw new Error("No button");
+  const pointer = {
+    type: "pointer",
+    x: (box.x + 5) / size.width,
+    y: (box.y + 5) / size.height,
+    button: "left",
+    clicks: 1,
+  } as const;
+  const input = { kind: "input", tab, hold, document: picture.document, surface: "page" } as const;
+  peer.send({ ...input, id: 3, number: 1, action: { ...pointer, phase: "down", modifiers: [] } });
+  peer.send({ ...input, id: 4, number: 2, action: { ...pointer, phase: "up", modifiers: [] } });
+  const { ask } = await asked(peer, tab, "dialog");
+  expect(await peer.done(4)).toMatchObject({ kind: "done", to: "input" });
+  const key = { type: "key", phase: "down", key: "a", code: "KeyA", repeat: false } as const;
+  peer.send({ ...input, id: 5, number: 3, action: { ...key, modifiers: [] } });
+  expect(await peer.done(5)).toMatchObject({ kind: "error", id: 5, code: "stale" });
+  const answer = { type: "dialog", accept: true, text: null } as const;
+  peer.send({ kind: "answer", id: 6, tab, hold, ask, answer });
+  await peer.done(6);
+  await said("alerted");
+});
+
+test("the owner can take a tab whose page waits at a dialog, answer it and give it back", async () => {
+  const { page, tab, peer, take, said } = await open();
+  await harness.call("click", { tab, target: "#confirm" });
+  const { ask } = await asked(peer, tab, "dialog");
+  const hold = await take();
+  const answer = { type: "dialog", accept: false, text: null } as const;
+  peer.send({ kind: "answer", id: 2, tab, hold, ask, answer });
+  await peer.done(2);
+  await said("false");
+  void page.click("#alert").catch(() => undefined);
+  const next = await asked(peer, tab, "dialog");
+  peer.send({ kind: "give", id: 3, tab });
+  expect(await peer.done(3)).toMatchObject({ kind: "done", to: "give" });
+  expect(await harness.ok("dialog", { tab, action: "accept" })).toContain("Accepted");
+  await over(peer, next.ask);
+});
+
+test("an answer for a dialog that is over does not reach the next one", async () => {
+  const { page, tab, peer, take, said } = await open();
+  const hold = await take();
+  void page.click("#confirm").catch(() => undefined);
+  const first = await asked(peer, tab, "dialog");
+  const answer = { type: "dialog", accept: true, text: null } as const;
+  peer.send({ kind: "answer", id: 2, tab, hold, ask: first.ask, answer });
+  await peer.done(2);
+  await said("true");
+  void page.click("#confirm").catch(() => undefined);
+  const second = await asked(peer, tab, "dialog");
+  peer.send({ kind: "answer", id: 3, tab, hold, ask: first.ask, answer });
+  expect(await peer.done(3)).toMatchObject({ kind: "error", id: 3, code: "stale" });
+  expect(harness.deps.manager.getTab(tab).dialog?.message).toBe("Sure?");
+  peer.send({ kind: "answer", id: 4, tab, hold, ask: second.ask, answer });
+  await peer.done(4);
+});
+
+test("nobody answers over the socket while the agents have the tab", async () => {
+  const { page, tab, peer } = await open();
+  void page.click("#confirm").catch(() => undefined);
+  const { ask } = await asked(peer, tab, "dialog");
+  const answer = { type: "dialog", accept: true, text: null } as const;
+  peer.send({ kind: "answer", id: 1, tab, hold: 1, ask, answer });
+  expect(await peer.done(1)).toMatchObject({ kind: "error", id: 1, code: "stale" });
+  await harness.ok("dialog", { tab, action: "accept" });
+  await over(peer, ask);
+});
+
+test("an answer of another kind than the question is invalid and leaves it open", async () => {
+  const { page, tab, peer, take, said } = await open();
+  const hold = await take();
+  void page.click("#confirm").catch(() => undefined);
+  const { ask } = await asked(peer, tab, "dialog");
+  peer.send({
+    kind: "answer",
+    id: 2,
+    tab,
+    hold,
+    ask,
+    answer: { type: "colour", value: "#000000" },
+  });
+  expect(await peer.done(2)).toMatchObject({ kind: "error", code: "invalid" });
+  const answer = { type: "dialog", accept: true, text: null } as const;
+  peer.send({ kind: "answer", id: 3, tab, hold, ask, answer });
+  await peer.done(3);
+  await said("true");
+});
+
+const chosen = (id: string) => {
+  const field = document.getElementById(id);
+  return field instanceof HTMLInputElement
+    ? Promise.all([...(field.files ?? [])].map(async (f) => [f.name, await f.text()]))
+    : [];
+};
+
+test("a file goes to the site under its own name with its own bytes", async () => {
+  const { page, tab, peer, take } = await open();
+  const hold = await take();
+  await page.click("#file");
+  const { ask, asks } = await asked(peer, tab, "file");
+  expect(asks).toEqual({
+    type: "file",
+    accept: ["image/png", ".txt"],
+    multiple: false,
+    folder: false,
+  });
+  const file = path.join(harness.workDir, "photo 1.txt");
+  await writeFile(file, "photo bytes");
+  peer.send({ kind: "answer", id: 2, tab, hold, ask, answer: { type: "file", paths: [file] } });
+  expect(await over(peer, ask)).toMatchObject({ kind: "asked" });
+  expect(await peer.done(2)).toMatchObject({ kind: "done", to: "answer" });
+  expect(await page.evaluate(chosen, "file")).toEqual([["photo 1.txt", "photo bytes"]]);
+});
+
+test("a folder is given with the files in it", async () => {
+  const { page, tab, peer, take } = await open();
+  const hold = await take();
+  await page.click("#folder");
+  const { ask, asks } = await asked(peer, tab, "file");
+  expect(asks).toMatchObject({ folder: true });
+  const folder = path.join(harness.workDir, "pictures");
+  await mkdir(folder, { recursive: true });
+  await writeFile(path.join(folder, "one.txt"), "one");
+  peer.send({ kind: "answer", id: 2, tab, hold, ask, answer: { type: "file", paths: [folder] } });
+  expect(await peer.done(2)).toMatchObject({ kind: "done" });
+  expect(await page.evaluate(chosen, "folder")).toEqual([["one.txt", "one"]]);
+});
+
+test("choosing no file is told to the page as cancelled", async () => {
+  const { page, tab, peer, take, said } = await open();
+  const hold = await take();
+  await page.click("#file");
+  const { ask } = await asked(peer, tab, "file");
+  peer.send({ kind: "answer", id: 2, tab, hold, ask, answer: { type: "file", paths: [] } });
+  await peer.done(2);
+  await said("cancelled");
+});
+
+test("two files for a field that takes one are invalid", async () => {
+  const { page, tab, peer, take } = await open();
+  const hold = await take();
+  await page.click("#file");
+  const { ask } = await asked(peer, tab, "file");
+  const paths = ["/a.txt", "/b.txt"];
+  peer.send({ kind: "answer", id: 2, tab, hold, ask, answer: { type: "file", paths } });
+  expect(await peer.done(2)).toMatchObject({ kind: "error", code: "invalid" });
+});
+
+test("an agent that attaches the file ends the question", async () => {
+  const { page, tab, peer } = await open();
+  await page.click("#files");
+  const { ask } = await asked(peer, tab, "file");
+  const file = path.join(harness.workDir, "attached.txt");
+  await writeFile(file, "attached");
+  await page.setInputFiles("#files", file);
+  expect(await over(peer, ask)).toEqual({ kind: "asked", tab, ask });
+});
+
+test("a choice from a list changes the page as a click would", async () => {
+  const { page, tab, peer, take } = await open();
+  const hold = await take();
+  await page.click("#list");
+  const { ask, asks } = await asked(peer, tab, "list");
+  const option = { group: null, disabled: false, chosen: false };
+  expect(asks).toEqual({
+    type: "list",
+    multiple: false,
+    options: [
+      { ...option, label: "None", chosen: true },
+      { ...option, label: "Apple", group: "Fruit" },
+      { ...option, label: "Banana", group: "Fruit", disabled: true },
+      { ...option, label: "Cherry" },
+    ],
+  });
+  const answer = (id: number, position: number) =>
+    peer.send({ kind: "answer", id, tab, hold, ask, answer: { type: "list", chosen: [position] } });
+  answer(2, 2);
+  expect(await peer.done(2)).toMatchObject({ kind: "error", code: "invalid" });
+  answer(3, 3);
+  expect(await over(peer, ask)).toMatchObject({ kind: "asked" });
+  expect(await peer.done(3)).toMatchObject({ kind: "done" });
+  expect(
+    await page.evaluate(() => {
+      const list = document.getElementById("list");
+      return [list instanceof HTMLSelectElement && list.value, { ...document.body.dataset }];
+    }),
+  ).toEqual(["c", { input: "list", change: "list" }]);
+});
+
+test("the keyboard opens a list too", async () => {
+  const { page, tab, peer } = await open();
+  await page.focus("#list");
+  await page.keyboard.press("Alt+ArrowDown");
+  expect((await asked(peer, tab, "list")).asks.type).toBe("list");
+});
+
+test("a date is taken within its limits and by the button of the page", async () => {
+  const { page, tab, peer, take } = await open();
+  const hold = await take();
+  await page.click("#show");
+  const { ask, asks } = await asked(peer, tab, "date");
+  expect(asks).toEqual({
+    type: "date",
+    field: "date",
+    value: "2026-12-26",
+    min: "2026-12-01",
+    max: "2026-12-31",
+  });
+  const answer = (id: number, value: string) =>
+    peer.send({ kind: "answer", id, tab, hold, ask, answer: { type: "date", value } });
+  answer(2, "2027-01-01");
+  expect(await peer.done(2)).toMatchObject({ kind: "error", code: "invalid" });
+  answer(3, "2026-12-24");
+  await peer.done(3);
+  expect(await page.inputValue("#date")).toBe("2026-12-24");
+});
+
+test("a colour is taken", async () => {
+  const { page, tab, peer, take } = await open();
+  const hold = await take();
+  await page.click("#colour");
+  const { ask, asks } = await asked(peer, tab, "colour");
+  expect(asks).toEqual({ type: "colour", value: "#1a5fb4" });
+  peer.send({
+    kind: "answer",
+    id: 2,
+    tab,
+    hold,
+    ask,
+    answer: { type: "colour", value: "#ff0000" },
+  });
+  await peer.done(2);
+  expect(await page.inputValue("#colour")).toBe("#ff0000");
+});
+
+test("a choice ends when another field is used", async () => {
+  const { page, tab, peer } = await open();
+  await page.click("#colour");
+  const { ask } = await asked(peer, tab, "colour");
+  await page.click("#date");
+  expect(await over(peer, ask)).toEqual({ kind: "asked", tab, ask });
+});
+
+test("a choice ends with its document", async () => {
+  const { page, tab, peer } = await open();
+  await page.click("#list");
+  const { ask } = await asked(peer, tab, "list");
+  await page.reload();
+  expect(await over(peer, ask)).toEqual({ kind: "asked", tab, ask });
+});
+
+test.each([
+  ["#camera", ["camera", "microphone"], "NotAllowedError"],
+  ["#place", ["location"], "code 1"],
+  ["#notify", ["notifications"], "denied"],
+])("%s is refused and said to be over at once", async (button, wants, text) => {
+  const { page, tab, peer, said } = await open();
+  await page.click(button);
+  const { ask, asks } = await asked(peer, tab, "permission");
+  expect(asks).toMatchObject({ wants });
+  expect(await over(peer, ask)).toEqual({ kind: "asked", tab, ask });
+  await said(text);
+});
+
+test("a page gets no picture of the screen or of itself", async () => {
+  const { page, said } = await open();
+  await page.click("#screen");
+  await said("NotAllowedError");
+});
+
+test("a place an agent set for a test is not refused", async () => {
+  const { page, tab, said } = await open();
+  await harness.ok("emulate", { tab, geolocation: { latitude: 41, longitude: 29 } });
+  await page.click("#place");
+  await said("place");
+});
+
+test("a passkey is asked for until the page stops waiting", async () => {
+  const { page, tab, peer } = await open("?");
+  const { hostname } = site.url;
+  await page.goto(site.url.href.replace(hostname, "localhost"));
+  const devtools = await page.context().newCDPSession(page);
+  await devtools.send("WebAuthn.enable", { enableUI: false });
+  await page.click("#passkey");
+  const { ask, asks } = await asked(peer, tab, "passkey");
+  expect(asks).toEqual({ type: "passkey" });
+  await page.evaluate("asking.abort()").catch(() => undefined);
+  await page.reload();
+  expect(await over(peer, ask)).toEqual({ kind: "asked", tab, ask });
+});
+
+test.each([
+  ["#app", 1],
+  ["#app-tab", 2],
+  ["#app-open", 3],
+  ["#app-here", 4],
+  ["#app-sent", 5],
+])("%s shows its link and opens nothing", async (link, number) => {
+  const { page, tab, peer } = await open();
+  const before = harness.deps.manager.listTabs().length;
+  await page.click(link);
+  expect((await asked(peer, tab, "app")).asks).toEqual({
+    type: "app",
+    link: `foo-app://open/${number}`,
+  });
+  expect(page.url()).toBe(site.url.href);
+  expect(harness.deps.manager.listTabs().length).toBe(before);
+});
+
+test("what a page prints comes as a PDF named after it", async () => {
+  const { page, tab, peer, said } = await open();
+  await page.click("#print");
+  await said("printed");
+  const file = await downloaded(peer, tab, "complete");
+  expect(file).toMatchObject({ tab, name: "Bill 7-2026.pdf", held: false, secret: false });
+  expect((await readFile(file.path ?? "")).subarray(0, 5).toString()).toBe("%PDF-");
+});
+
+test("a field in a frame of another site asks too", async () => {
+  const { page, tab, peer, take } = await open("framed");
+  const hold = await take();
+  const frame = page.frameLocator("iframe");
+  await frame.locator("#colour").click();
+  const { ask } = await asked(peer, tab, "colour");
+  peer.send({
+    kind: "answer",
+    id: 2,
+    tab,
+    hold,
+    ask,
+    answer: { type: "colour", value: "#00ff00" },
+  });
+  expect(await peer.done(2)).toMatchObject({ kind: "done" });
+  expect(await frame.locator("#colour").inputValue()).toBe("#00ff00");
+});
+
+test("a program that connects later is told what is still asked", async () => {
+  const { page, tab, peer, take } = await open();
+  await take();
+  void page.click("#confirm").catch(() => undefined);
+  const { ask } = await asked(peer, tab, "dialog");
+  const late = await connectPeer(harness);
+  expect(await late.next((m) => m.kind === "asks" && m.ask === ask)).toMatchObject({ tab, ask });
+  peer.send({ kind: "close", id: 9, tab });
+  await peer.done(9);
+});
+
+test("a download is told with its size and its path once it is complete", async () => {
+  const { page, tab, peer } = await open();
+  await page.click("#quick");
+  const file = await downloaded(peer, tab, "complete");
+  expect(file).toMatchObject({
+    tab,
+    session: "stdio",
+    name: "quick.bin",
+    received: 11,
+    size: 11,
+    held: false,
+    secret: false,
+  });
+  expect(await readFile(file.path ?? "", "utf8")).toBe("quick bytes");
+});
+
+test("a download of a link for a new tab belongs to the tab it was pressed in", async () => {
+  const { page, tab, peer } = await open();
+  await page.click("#quick-tab");
+  expect(await downloaded(peer, tab, "complete")).toMatchObject({ tab, name: "quick.bin" });
+});
+
+test("a running download is cancelled without a file", async () => {
+  release = Promise.withResolvers();
+  const { page, tab, peer } = await open();
+  await page.click("#slow");
+  const { download, size, path: place } = await downloaded(peer, tab, "running");
+  expect([size, place]).toEqual([null, null]);
+  peer.send({ kind: "cancel_download", id: 1, download });
+  expect(await downloaded(peer, tab, "cancelled")).toMatchObject({ path: null });
+  expect(await peer.done(1)).toMatchObject({ kind: "done", to: "cancel_download" });
+  release.resolve();
+});
+
+test("a cancel that comes after the end says that the file is there", async () => {
+  const { page, tab, peer } = await open();
+  await page.click("#quick");
+  const { download, path: place } = await downloaded(peer, tab, "complete");
+  peer.send({ kind: "cancel_download", id: 1, download });
+  expect(await peer.done(1)).toMatchObject({ kind: "error", code: "download_complete" });
+  expect(existsSync(place ?? "")).toBe(true);
+});
+
+test("a download on its way breaks off with its tab", async () => {
+  release = Promise.withResolvers();
+  const { page, tab, peer } = await open();
+  await page.click("#slow");
+  await downloaded(peer, tab, "running");
+  peer.send({ kind: "close", id: 1, tab });
+  expect(await downloaded(peer, tab, "broken")).toMatchObject({ path: null });
+  release.resolve();
+});
+
+test("a download stays known after its tab and the connection until it is collected", async () => {
+  const { page, tab, peer } = await open();
+  await page.click("#quick");
+  const { download } = await downloaded(peer, tab, "complete");
+  peer.send({ kind: "close", id: 1, tab });
+  await peer.done(1);
+  peer.socket.destroy();
+  const later = await connectPeer(harness);
+  expect(await downloaded(later, tab, "complete")).toMatchObject({ tab });
+  later.send({ kind: "collect_download", id: 1, download });
+  expect(await later.done(1)).toMatchObject({ kind: "done", to: "collect_download" });
+  later.send({ kind: "collect_download", id: 2, download });
+  expect(await later.done(2)).toMatchObject({ kind: "error", code: "unknown_download" });
+});
+
+test("the agent hears of the owner's download when the tab is given back", async () => {
+  const { page, tab, peer, take } = await open();
+  await take();
+  await page.click("#quick");
+  const { held, path: place } = await downloaded(peer, tab, "complete");
+  expect(held).toBe(true);
+  expect(await harness.call("read_page", { tab })).toMatchObject({ isError: true });
+  peer.send({ kind: "give", id: 2, tab });
+  await peer.done(2);
+  expect(await harness.ok("press", { tab, key: "Shift" })).toContain(`download saved to ${place}`);
+});
+
+const pageSize = () => ({ width: innerWidth, height: innerHeight });
+
+test("the owner's size holds until it is taken off", async () => {
+  const { page, tab, peer, take } = await open();
+  const before = await page.evaluate(pageSize);
+  const hold = await take();
+  const size = { width: 390, height: 700 };
+  peer.send({ kind: "fit", id: 2, tab, hold, size });
+  expect(await peer.next((m) => m.kind === "changed" && m.tab.width === 390)).toMatchObject({
+    tab: size,
+  });
+  expect(await peer.done(2)).toEqual({ kind: "done", id: 2, to: "fit" });
+  expect(await page.evaluate(pageSize)).toEqual(size);
+  peer.send({ kind: "fit", id: 3, tab, hold, size: null });
+  await peer.done(3);
+  expect(await page.evaluate(pageSize)).toEqual(before);
+});
+
+test.each(["give", "take", "connection"])("the size goes back with the %s", async (end) => {
+  const { page, tab, peer, take } = await open();
+  const before = await page.evaluate(pageSize);
+  const hold = await take();
+  peer.send({ kind: "fit", id: 2, tab, hold, size: { width: 390, height: 700 } });
+  expect(await peer.done(2)).toMatchObject({ kind: "done", to: "fit" });
+  const watcher = await connectPeer(harness);
+  if (end === "connection") peer.socket.destroy();
+  else {
+    peer.send({ kind: end === "give" ? "give" : "take", id: 3, tab });
+    await peer.done(3);
+  }
+  if (end === "connection")
+    await watcher.next((m) => m.kind === "changed" && m.tab.width === before.width);
+  expect(await page.evaluate(pageSize)).toEqual(before);
+});
+
+test("the size goes back to the device an agent emulates", async () => {
+  const { page, tab, peer, take } = await open();
+  await harness.ok("emulate", { tab, device: "iPhone 15" });
+  const before = await page.evaluate(pageSize);
+  const hold = await take();
+  peer.send({ kind: "fit", id: 2, tab, hold, size: { width: 1200, height: 700 } });
+  await peer.done(2);
+  expect(await page.evaluate(() => innerWidth)).toBe(1200);
+  peer.send({ kind: "give", id: 3, tab });
+  await peer.done(3);
+  expect(await page.evaluate(pageSize)).toEqual(before);
+});
+
+test("a size from an older hold is stale", async () => {
+  const { tab, peer, take } = await open();
+  const hold = await take();
+  await take(2);
+  peer.send({ kind: "fit", id: 3, tab, hold, size: { width: 390, height: 700 } });
+  expect(await peer.done(3)).toMatchObject({ kind: "error", code: "stale" });
+});

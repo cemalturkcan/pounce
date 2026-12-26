@@ -25,7 +25,7 @@ async function whileOpeningTabs<T>(work: () => Promise<T>) {
 }
 
 test("a popup that opens while other tabs keep opening is not reported as blocked", async () => {
-  const tab = openedTab(await ok("navigate", { url: "about:blank" }));
+  const tab = openedTab(await ok("navigate", { url: "about:blank", clean: true }));
   const { result } = await whileOpeningTabs(() =>
     ok("navigate", { tab, url: `${fixture().url}/popup-onload` }),
   );
@@ -40,7 +40,7 @@ test("tabs that keep opening beside a test are gone when it ends", async () => {
 });
 
 test("popups that close themselves while tabs keep opening leave those opens working", async () => {
-  const tab = openedTab(await ok("navigate", { url: "about:blank" }));
+  const tab = openedTab(await ok("navigate", { url: "about:blank", clean: true }));
   const { failures } = await whileOpeningTabs(async () => {
     await ok("navigate", { tab, url: `${fixture().url}/popup-self-close` });
     await Bun.sleep(1200);

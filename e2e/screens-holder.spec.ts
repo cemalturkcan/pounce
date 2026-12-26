@@ -1,17 +1,9 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { z } from "zod";
 import { evaluateMain } from "../src/browser/evaluate.ts";
-import { createConnection } from "node:net";
-import {
-  encodeMessage,
-  PROTOCOL_VERSION,
-  serverReader,
-  type ServerMessage,
-  type TurpMessage,
-} from "../src/screens/messages.ts";
-import { startScreens } from "../src/screens/socket.ts";
 import { useMcpHarness } from "../tests/mcpHarness.ts";
 import { startFixture, type Fixture } from "./fixture.ts";
+import { connectPeer, serveScreens, takeTab } from "./screens-peer.ts";
 
 const harness = useMcpHarness({ name: "holder" });
 let fixture: Fixture;
@@ -19,14 +11,7 @@ let stop: (() => void) | undefined;
 
 beforeAll(async () => {
   fixture = await startFixture();
-  const previous = process.env.XDG_RUNTIME_DIR;
-  process.env.XDG_RUNTIME_DIR = harness.workDir;
-  try {
-    stop = await startScreens(harness.deps.manager, (session) => session !== "ended");
-  } finally {
-    if (previous === undefined) delete process.env.XDG_RUNTIME_DIR;
-    else process.env.XDG_RUNTIME_DIR = previous;
-  }
+  stop = await serveScreens(harness);
 });
 
 afterAll(async () => {
@@ -34,52 +19,16 @@ afterAll(async () => {
   await fixture.close();
 });
 
-async function connect() {
-  const { screens } = harness.deps.manager;
-  if (!screens) throw new Error("No socket");
-  const socket = createConnection(screens.path);
-  const reader = serverReader();
-  const queue = new ReadableStream<ServerMessage>({
-    start(controller) {
-      socket.on("data", (data: Buffer) => {
-        for (const item of reader.push(data)) {
-          if (item.refusal) throw new Error(item.refusal.message);
-          controller.enqueue(item.message);
-        }
-      });
-      socket.on("close", () => controller.close());
-    },
-  }).getReader();
-  function send(message: TurpMessage) {
-    socket.write(encodeMessage(message));
-  }
-  async function next(accept: (message: ServerMessage) => boolean): Promise<ServerMessage> {
-    const { value } = await queue.read();
-    if (!value) throw new Error("Connection closed");
-    if (value.kind === "error" || accept(value)) return value;
-    return next(accept);
-  }
-  send({ kind: "hello", version: PROTOCOL_VERSION });
-  const snapshot = await next((m) => m.kind === "tabs");
-  if (snapshot.kind !== "tabs") throw new Error("No tabs");
-  const done = (id: number) => next((m) => m.kind === "done" && m.id === id);
-  const state = (tab: string, expected: "held" | "taking" | undefined) =>
-    next((m) => m.kind === "changed" && m.tab.id === tab && m.tab.holder?.state === expected);
-  return { socket, send, next, done, state, tabs: snapshot.tabs };
-}
+const connect = () => connectPeer(harness);
 
 async function open() {
   const peer = await connect();
-  const target = await harness.deps.manager.openTab("stdio");
+  const target = await harness.deps.manager.openTab("stdio", "agents", "agent", {
+    address: fixture.url,
+  });
   const { id: tab, page } = target;
   await page.goto(fixture.url);
-  async function take(id = 1) {
-    peer.send({ kind: "take", id, tab });
-    const answer = await peer.done(id);
-    expect(answer).toMatchObject({ kind: "done", to: "take", id });
-    if (!("hold" in answer)) throw new Error("No hold");
-    return answer.hold;
-  }
+  const take = (id = 1) => takeTab(peer, tab, id);
   async function give(id = 2) {
     peer.send({ kind: "give", id, tab });
     expect(await peer.done(id)).toEqual({ kind: "done", to: "give", id });

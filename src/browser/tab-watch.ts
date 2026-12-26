@@ -54,6 +54,7 @@ export type TabHost = {
   crashed(tab: Tab): void;
   closed(tab: Tab): void;
   popupSince(at: number, opener: Tab): "listed" | "opening" | undefined;
+  downloading(tab: Tab, download: Download, saving: Promise<string>): void;
 };
 
 function evictBodies(entries: NetworkEntry[], keep: NetworkEntry, budget: number) {
@@ -87,12 +88,18 @@ export function isUserDownload(tab: Pick<Tab, "owner" | "actions" | "scripts" | 
   );
 }
 
+export async function reserveFor(config: Config, tab: Tab, name: string) {
+  const folder = await downloadFolder(config);
+  return reserveDownload(isUserDownload(tab) ? folder : path.join(folder, "agent"), name);
+}
+
+export function tellSaved(tab: Tab, target: string) {
+  if (!tab.screen?.holder) return pushEvent(tab, downloadSavedEvent(target));
+  if (!tab.screen.secret) (tab.heldDownloads ??= []).push(target);
+}
+
 async function saveDownload(host: TabHost, tab: Tab, download: Download) {
-  const folder = await downloadFolder(host.config);
-  const target = await reserveDownload(
-    isUserDownload(tab) ? folder : path.join(folder, "agent"),
-    download.suggestedFilename(),
-  );
+  const target = await reserveFor(host.config, tab, download.suggestedFilename());
   try {
     await download.saveAs(target);
   } catch (error) {
@@ -192,8 +199,9 @@ export function watchTab(tab: Tab, host: TabHost) {
     }
     const saving = saveDownload(host, tab, download);
     pushBounded(tab.downloads, { at: Date.now(), name: download.suggestedFilename(), saving }, 10);
+    host.downloading(tab, download, saving);
     void saving
-      .then((target) => pushEvent(tab, downloadSavedEvent(target)))
+      .then((target) => tellSaved(tab, target))
       .catch((error: Error) =>
         pushEvent(
           tab,
@@ -334,7 +342,8 @@ export function watchDialogs(context: BrowserContext, adopt: (page: Page) => Tab
 
 function answerTabDialog(tab: Tab, dialog: Dialog, scriptListens: boolean) {
   tab.dialogsOpened += 1;
-  if (dialog.type() === "beforeunload") answerBeforeUnload(tab, dialog);
+  if (tab.screen?.holder && !tab.unload) holdDialog(tab, dialog);
+  else if (dialog.type() === "beforeunload") answerBeforeUnload(tab, dialog);
   else if (tab.browse) answerLookOnly(tab, dialog, "browsing only looks");
   else if (tab.unattended) answerLookOnly(tab, dialog, "no one drives this tab");
   else {

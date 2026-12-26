@@ -7,7 +7,7 @@ description: Working in the user's real Chrome through pounce. Load before brows
 
 `pounce` drives one real Google Chrome with a persistent profile. When the user copied it from their own browser it has their history, saved passwords and signed-in sessions; when they started it fresh it has only what they signed in to there, so check a page before assuming a session. The window is on the user's desktop and they watch it; they set it up so you can work in it freely and quickly.
 
-The browser is one shared daemon: every agent session on this machine sees the same tabs and cookies. Open your own tab for a task and close it when you are done; tabs that `tabs` marks as another client's or unclaimed belong to someone else, while orphaned ones are free to use.
+The browser is one shared daemon: every agent session on this machine sees the same tabs and cookies. Local addresses (`localhost`, private networks, `.test` and the like) are the exception: each session has cookies of its own for those, gone when it ends, so a tab opened for a public page or `about:blank` does not go to a local address; open that in a new tab. Open your own tab for a task and close it when you are done; tabs that `tabs` marks as another client's or unclaimed belong to someone else, while orphaned ones are free to use.
 
 Bulky results are files under the output directory that `tabs` reports. You have file tools on the same machine, so reading or grepping those files is cheaper than pulling the same content through a tool result.
 
@@ -23,6 +23,8 @@ Bulky results are files under the output directory that `tabs` reports. You have
 | Task | Tools |
 |---|---|
 | Open a page, go somewhere else, back, reload | `navigate` (without `tab` it opens a new tab and returns its id); `tabs` for tab ids, the output directory and closing tabs (`close`) |
+| Test as a new visitor, or with a second user beside the first | `navigate` with `clean: true` opens a tab with empty cookies and site data of its own, which go with it; `openTab(url, "clean")` in `run_script` |
+| Add an `intercept` rule before a local page loads | `navigate` to `about:blank` with `clean: true`, add the rule, then go there with `tab` |
 | See a page on a phone, in dark mode, another locale or time zone, offline, or at a plain size | `emulate` (`device` for a full phone or tablet identity, `viewport` for a size alone; reload when the result says the page was loaded with the old identity; `reset: true` when done) |
 | Read an article, docs, results or a table | `read_page` (`format: "markdown"`, `scope: "main"`); page with `offset` only as far as needed |
 | Product name, price, availability, specs, a table's rows | `read_page` with `format: "structured"` first; it returns what the page declares as data |

@@ -127,8 +127,9 @@ export function useToolsHarness(name: string, options: ToolsHarnessOptions = {})
     openedTab,
     failure: (tool: string, args: ToolArgs) => failedCall(mcp, tool, args),
     openTab: async (route: string, waitUntil: "load" | "commit" = "load") => {
-      const tab = await mcp.deps.manager.openTab("stdio");
-      await tab.page.goto(`${fixture().url}${route}`, { waitUntil });
+      const address = `${fixture().url}${route}`;
+      const tab = await mcp.deps.manager.openTab("stdio", "agents", "agent", { address });
+      await tab.page.goto(address, { waitUntil });
       return tab;
     },
     refOf: (snapshot: string, label: string) => {

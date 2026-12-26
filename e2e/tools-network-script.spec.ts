@@ -566,8 +566,8 @@ describe("run_script openTab", () => {
   test("a tab the script opens that draws no frame gets a note in the script log", async () => {
     const { manager } = mcp.deps;
     const openTabFor = manager.openTab.bind(manager);
-    manager.openTab = async (owner) => {
-      const tab = await openTabFor(owner);
+    manager.openTab = async (...place) => {
+      const tab = await openTabFor(...place);
       const session = await tab.session;
       const send = session.send.bind(session);
       session.send = (method, params) =>

@@ -1,5 +1,5 @@
-import { soundExtension } from "./extension/index.ts";
-import type { BrowserContext, CDPSession, Worker } from "playwright-core";
+import { ownTabSound, soundExtension } from "./extension/index.ts";
+import type { BrowserContext, CDPSession, Frame, Worker } from "playwright-core";
 import { z } from "zod";
 import type { Tab } from "../browser/tab.ts";
 import { parseJson, parseJsonOrThrow } from "../shared/decode.ts";
@@ -51,7 +51,10 @@ type Device = {
   run: (expression: string) => Promise<void>;
 };
 const devices = new WeakMap<BrowserContext, Promise<Device>>();
+const pageDevices = new WeakMap<Tab, Promise<Device>>();
 const sources = new WeakMap<Tab, Source>();
+const BINDING = "pounceSound";
+const WORLD = "pounce-sound";
 
 async function connect(
   context: BrowserContext,
@@ -73,9 +76,8 @@ async function connect(
       else waiting?.reject(new Error("Tab sound command failed."));
     } else {
       const { id, data } = parseJsonOrThrow(response.params.payload, packet);
-      const source = streams.get(id);
-      if (data === null) source?.release();
-      else source?.send(Buffer.from(data, "base64"));
+      if (data === null) streams.get(id)?.release();
+      else streams.get(id)?.send(Buffer.from(data, "base64"));
     }
   });
   function ended() {
@@ -109,7 +111,7 @@ async function connect(
       pending.delete(id);
     }
   }
-  await command("Runtime.addBinding", { name: "pounceSound" });
+  await command("Runtime.addBinding", { name: BINDING });
   return {
     streams,
     run: (expression) => command("Runtime.evaluate", { expression, awaitPromise: true }),
@@ -139,25 +141,61 @@ function deviceFor(context: BrowserContext, dataDir: string) {
   return opening;
 }
 
+async function openInPage(tab: Tab): Promise<Device> {
+  const session = await tab.session;
+  const streams = new Map<string, Source>();
+  session.on("Runtime.bindingCalled", ({ name, payload }) => {
+    if (name !== BINDING) return;
+    const { id, data } = parseJsonOrThrow(payload, packet);
+    if (data !== null) streams.get(id)?.send(Buffer.from(data, "base64"));
+  });
+  await session.send("Runtime.addBinding", { name: BINDING, executionContextName: WORLD });
+  async function run(expression: string) {
+    const { frameTree } = await session.send("Page.getFrameTree");
+    const { executionContextId: contextId } = await session.send("Page.createIsolatedWorld", {
+      frameId: frameTree.frame.id,
+      worldName: WORLD,
+    });
+    const { exceptionDetails } = await session.send("Runtime.evaluate", {
+      contextId,
+      expression: `${ownTabSound}; ${expression}`,
+      awaitPromise: true,
+      userGesture: true,
+    });
+    if (exceptionDetails) throw new Error("Tab sound command failed.");
+  }
+  return { streams, run };
+}
+
+function pageDevice(tab: Tab) {
+  const active = pageDevices.get(tab);
+  if (active) return active;
+  const opening = openInPage(tab).catch((cause) => {
+    pageDevices.delete(tab);
+    throw cause;
+  });
+  pageDevices.set(tab, opening);
+  return opening;
+}
+
 class Source {
   private readonly subscribers = new Map<Send, () => void>();
   private readonly id = crypto.randomUUID();
   private readonly tab: Tab;
   private readonly device: Device;
+  private readonly target?: string;
 
-  constructor(tab: Tab, device: Device) {
+  constructor(tab: Tab, device: Device, target?: string) {
     this.tab = tab;
     this.device = device;
+    this.target = target;
   }
 
   async start(context: ScreenContext) {
-    const { targetInfo } = await (await this.tab.session).send("Target.getTargetInfo");
     if (context.signal.aborted) return;
     this.device.streams.set(this.id, this);
     try {
-      await this.device.run(
-        `startSound(${JSON.stringify(this.id)},${JSON.stringify(targetInfo.targetId)})`,
-      );
+      await this.begin();
     } catch (cause) {
       this.release();
       throw cause;
@@ -166,6 +204,7 @@ class Source {
     if (this.tab.page.isClosed()) return this.stop();
     sources.set(this.tab, this);
     this.tab.page.once("close", this.closed);
+    if (!this.target) this.tab.page.on("framenavigated", this.navigated);
     this.add(context);
   }
 
@@ -180,12 +219,23 @@ class Source {
     }
   }
 
+  private begin() {
+    return this.device.run(
+      `startSound(${JSON.stringify(this.id)},${JSON.stringify(this.target ?? null)})`,
+    );
+  }
+
+  private readonly navigated = (frame: Frame) => {
+    if (frame === this.tab.page.mainFrame()) void this.begin().catch(() => undefined);
+  };
+
   private readonly closed = () => {
     void this.stop().catch(() => undefined);
   };
 
   release() {
     this.tab.page.off("close", this.closed);
+    this.tab.page.off("framenavigated", this.navigated);
     for (const detach of this.subscribers.values()) detach();
     this.subscribers.clear();
     sources.delete(this.tab);
@@ -223,8 +273,16 @@ export async function sound(context: ScreenContext, request: RequestOf<"listen">
   if (!request.on || context.signal.aborted) await source?.remove(context.send);
   else if (source) source.add(context);
   else {
-    const device = await deviceFor(tab.page.context(), context.manager.config.dataDir);
-    await new Source(tab, device).start(context);
+    const shared = await context.manager.ensureContext("agents");
+    const added =
+      shared === tab.page.context()
+        ? new Source(
+            tab,
+            await deviceFor(shared, context.manager.config.dataDir),
+            (await (await tab.session).send("Target.getTargetInfo")).targetInfo.targetId,
+          )
+        : new Source(tab, await pageDevice(tab));
+    await added.start(context);
   }
   return { message: { kind: "done", id: request.id, to: "listen" } };
 }

@@ -1,7 +1,8 @@
 import type { CDPSession, Frame } from "playwright-core";
 import { emulatedViewport, emulatesTouch } from "../browser/emulate.ts";
 import type { ScreenTab, Tab } from "../browser/tab.ts";
-import { trackPress } from "./holder.ts";
+import { raceDialog } from "../browser/dialogs.ts";
+import { heldTab, trackPress } from "./holder.ts";
 import { showing } from "./picture.ts";
 import { ScreenError, type Answer, type RequestOf, type ScreenContext } from "./request.ts";
 
@@ -203,28 +204,35 @@ async function selection(frame: Frame): Promise<string> {
   }
 }
 
+function waits(): never {
+  throw new ScreenError("stale", "The page waits at a dialog.");
+}
+
 export async function input(
-  { manager, signal }: ScreenContext,
+  context: ScreenContext,
   request: RequestOf<"input" | "go" | "copy">,
 ): Promise<Answer> {
-  const tab = manager.peekTab(request.tab);
-  if (!tab?.screen || tab.id !== request.tab || tab.closingByTool)
-    throw new ScreenError("unknown_tab", "This tab is not open.");
-  const session = await tab.session;
+  const tab = heldTab(context, request);
   const { id } = request;
-  const holder = tab.screen.holder;
-  if (signal.aborted || holder?.state !== "held" || holder.hold !== request.hold)
-    throw new ScreenError("stale", "The hold has ended.");
-  if (request.kind === "copy")
-    return {
-      message: { kind: "done", id, to: "copy", text: await selection(tab.page.mainFrame()) },
-    };
+  if (tab.dialog) return waits();
+  if (request.kind === "copy") {
+    const text = await raceDialog(tab, selection(tab.page.mainFrame()), waits);
+    return { message: { kind: "done", id, to: "copy", text } };
+  }
+  await raceDialog(tab, act(context, tab, request), () => undefined);
+  return { message: { id, kind: "done", to: request.kind } };
+}
+
+async function act({ signal }: ScreenContext, tab: Tab, request: RequestOf<"input" | "go">) {
+  const session = await tab.session;
   if (request.kind === "go") {
     if (request.to === "back") await tab.page.goBack({ waitUntil: "commit" });
     else await tab.page.reload({ waitUntil: "commit" });
   } else {
+    const { document, holder } = tab.screen ?? {};
     if (
-      request.document !== tab.screen.document ||
+      !holder ||
+      request.document !== document ||
       request.number <= (numbers.get(holder) ?? 0) ||
       !showing(signal, tab)
     )
@@ -240,5 +248,4 @@ export async function input(
       else await pointer(session, tab, signal, action, mask);
     }
   }
-  return { message: { id, kind: "done", to: request.kind } };
 }

@@ -24,7 +24,7 @@ import { picture } from "./picture.ts";
 import { input } from "./input.ts";
 import { sound } from "./sound.ts";
 import { sizes } from "./sizes.ts";
-import { asks } from "./asks.ts";
+import { answerAsks } from "./asks.ts";
 import { hand } from "./hand.ts";
 import { secret } from "./secret.ts";
 import { ownerTabs } from "./owner-tabs.ts";
@@ -56,7 +56,7 @@ function dispatch(context: ScreenContext, request: Request): Answer | Promise<An
     case "answer":
     case "cancel_download":
     case "collect_download":
-      return asks(context, request);
+      return answerAsks(context, request);
     case "expect":
     case "forget":
       return hand(context, request);
@@ -196,6 +196,7 @@ function serve(
       }
       listeners.add(send);
       send({ kind: "tabs", tabs: screens.list() });
+      for (const told of [...screens.downloads.list(), ...screens.asks.list()]) send(told);
       return;
     }
     if (!listeners.has(send) || seen.has(message.id)) return invalid(message.id);

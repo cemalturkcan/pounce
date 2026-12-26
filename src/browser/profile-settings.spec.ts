@@ -40,11 +40,11 @@ function recordingContext(answer = answered) {
   const session = {
     send: async (
       method: "Browser.setPermission" | "Browser.resetPermissions",
-      params?: { permission: { name: string }; origin: string },
+      params: { permission?: { name: string }; origin?: string; browserContextId?: string },
     ) => {
       await sleep(1);
       if (method === "Browser.resetPermissions") granted = new Map();
-      if (params) {
+      if (params.permission && params.origin) {
         const names = granted.get(params.origin) ?? new Set<string>();
         granted.set(params.origin, names.add(params.permission.name));
       }

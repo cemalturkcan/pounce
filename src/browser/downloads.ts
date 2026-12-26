@@ -1,8 +1,11 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import type { CDPSession, Download } from "playwright-core";
 import { z } from "zod";
 import type { Config } from "../config/config.ts";
+import type { ServerMessage } from "../screens/messages.ts";
 import { parseJson } from "../shared/decode.ts";
+import { pushBounded, type Tab } from "./tab.ts";
 
 type DownloadFolders = Pick<Config, "profileDir" | "homeDir" | "userDirsFile">;
 
@@ -60,4 +63,170 @@ async function claimFree(folder: string, name: string, index: number): Promise<s
 export async function reserveDownload(folder: string, suggested: string) {
   await mkdir(folder, { recursive: true });
   return claimFree(folder, plainName(suggested), 0);
+}
+
+export const arrivingDownloads = ({ dataDir }: Pick<Config, "dataDir">) =>
+  path.join(dataDir, "downloads");
+
+type DownloadMessage = Extract<ServerMessage, { kind: "download" }>;
+type Arrival = { guid: string; url: string; name: string; received: number; size: number | null };
+type Entry = {
+  message: DownloadMessage;
+  tab: Tab;
+  download?: Pick<Download, "cancel" | "url" | "suggestedFilename">;
+  arrival?: Arrival;
+  stopped?: "cancelled" | "broken";
+  settled: Promise<void>;
+  toldAt: number;
+  timer?: NodeJS.Timeout;
+};
+
+export async function followDownloads(
+  session: CDPSession,
+  config: Pick<Config, "dataDir">,
+  browserContextId?: string,
+) {
+  await session.send("Browser.setDownloadBehavior", {
+    behavior: "allowAndName",
+    downloadPath: arrivingDownloads(config),
+    browserContextId,
+    eventsEnabled: true,
+  });
+}
+
+const PROGRESS_MS = 1000;
+const ARRIVALS = 100;
+
+export class Downloads {
+  private readonly tell: (message: DownloadMessage) => void;
+  private readonly entries = new Map<string, Entry>();
+  private readonly arrivals: Arrival[] = [];
+
+  constructor(tell: (message: DownloadMessage) => void) {
+    this.tell = tell;
+  }
+
+  list() {
+    return [...this.entries.values()].map(({ message }) => message);
+  }
+
+  get(id: string) {
+    return this.entries.get(id);
+  }
+
+  arriving({ guid, url, suggestedFilename }: Record<"guid" | "url" | "suggestedFilename", string>) {
+    const arrival = { guid, url, name: suggestedFilename, received: 0, size: null };
+    pushBounded(this.arrivals, arrival, ARRIVALS);
+    for (const entry of this.entries.values()) if (this.match(entry)) return;
+  }
+
+  arrived(progress: { guid: string; receivedBytes: number; totalBytes: number }) {
+    const arrival = this.arrivals.find(({ guid }) => guid === progress.guid);
+    if (!arrival) return;
+    arrival.received = progress.receivedBytes;
+    arrival.size = progress.totalBytes || null;
+    for (const entry of this.entries.values()) if (entry.arrival === arrival) this.advance(entry);
+  }
+
+  begin(tab: Tab, download: Download, saving: Promise<string>) {
+    const entry = this.add(tab, download.suggestedFilename());
+    entry.download = download;
+    this.match(entry);
+    this.send(entry);
+    entry.settled = this.settle(entry, saving);
+  }
+
+  async printed(tab: Tab, name: string, file: string) {
+    const entry = this.add(tab, name);
+    await this.settle(entry, Promise.resolve(file));
+  }
+
+  async cancel(entry: Entry) {
+    if (entry.message.state !== "running") return entry.message.state;
+    await this.stop(entry, "cancelled");
+    return entry.message.state;
+  }
+
+  async collect(entry: Entry) {
+    this.entries.delete(entry.message.download);
+    clearTimeout(entry.timer);
+    if (entry.message.state === "running") await this.stop(entry, "cancelled");
+  }
+
+  tabClosed(tab: Tab) {
+    for (const entry of this.entries.values())
+      if (entry.tab === tab && entry.message.state === "running") void this.stop(entry, "broken");
+  }
+
+  private async stop(entry: Entry, state: "cancelled" | "broken") {
+    entry.stopped ??= state;
+    await entry.download?.cancel().catch(() => undefined);
+    await entry.settled;
+  }
+
+  private add(tab: Tab, name: string) {
+    const entry: Entry = {
+      tab,
+      message: {
+        kind: "download",
+        download: crypto.randomUUID(),
+        tab: tab.id,
+        session: tab.owner,
+        name,
+        state: "running",
+        received: 0,
+        size: null,
+        path: null,
+        held: tab.screen?.holder?.state === "held",
+        secret: tab.screen?.secret === true,
+      },
+      settled: Promise.resolve(),
+      toldAt: 0,
+    };
+    this.entries.set(entry.message.download, entry);
+    return entry;
+  }
+
+  private match(entry: Entry) {
+    const { download } = entry;
+    if (!download || entry.arrival || entry.message.state !== "running") return false;
+    const taken = new Set([...this.entries.values()].map(({ arrival }) => arrival));
+    entry.arrival = this.arrivals.find(
+      (arrival) =>
+        !taken.has(arrival) &&
+        arrival.url === download.url() &&
+        arrival.name === download.suggestedFilename(),
+    );
+    if (entry.arrival) this.advance(entry);
+    return entry.arrival !== undefined;
+  }
+
+  private advance(entry: Entry) {
+    const { arrival, message } = entry;
+    if (!arrival || message.state !== "running") return;
+    const { received, size } = arrival;
+    if (message.received === received && message.size === size) return;
+    entry.message = { ...message, received, size };
+    if (!entry.toldAt || entry.timer) return;
+    const left = entry.toldAt + PROGRESS_MS - Date.now();
+    entry.timer = setTimeout(() => this.send(entry), Math.max(0, left));
+  }
+
+  private async settle(entry: Entry, saving: Promise<string>) {
+    try {
+      const file = await saving;
+      const { size } = await stat(file);
+      entry.message = { ...entry.message, state: "complete", received: size, size, path: file };
+    } catch {
+      entry.message = { ...entry.message, state: entry.stopped ?? "broken" };
+    }
+    this.send(entry);
+  }
+
+  private send(entry: Entry) {
+    clearTimeout(entry.timer);
+    entry.timer = undefined;
+    entry.toldAt = Date.now();
+    if (this.entries.get(entry.message.download) === entry) this.tell(entry.message);
+  }
 }

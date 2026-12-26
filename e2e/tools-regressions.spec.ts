@@ -417,7 +417,7 @@ describe("review regressions", () => {
   });
 
   test("patch_response patches JSON and leaves images intact", async () => {
-    const tab = openedTab(await ok("navigate", { url: "about:blank" }));
+    const tab = openedTab(await ok("navigate", { url: "about:blank", clean: true }));
     await ok("intercept", {
       tab,
       action: "add",

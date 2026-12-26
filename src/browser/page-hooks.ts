@@ -42,8 +42,7 @@ type InitScriptHost = {
 };
 
 export class ConsoleHookScript {
-  private context?: InitScriptHost;
-  private installed?: Pick<Disposable, "dispose">;
+  private readonly installed = new Map<InitScriptHost, Pick<Disposable, "dispose"> | undefined>();
   private chosen: string[] = [];
   private turn = Promise.resolve();
   private readonly mode: ConsoleHookMode;
@@ -57,28 +56,29 @@ export class ConsoleHookScript {
   }
 
   async apply(context: InitScriptHost, sites: string[]) {
-    this.context = context;
     this.chosen = sites;
-    this.installed = await this.install(context);
+    this.installed.set(context, await this.install(context));
   }
 
   choose(readSites: () => Promise<string[]>) {
     const turn = this.turn.then(async () => {
       this.chosen = await readSites();
-      const { context } = this;
-      if (!context) return;
-      const previous = this.installed;
-      this.installed = undefined;
-      await previous?.dispose();
-      this.installed = await this.install(context);
+      await Promise.all(
+        [...this.installed].map(async ([context, previous]) => {
+          this.installed.set(context, undefined);
+          await previous?.dispose();
+          const next = await this.install(context);
+          if (this.installed.has(context)) this.installed.set(context, next);
+        }),
+      );
     });
     this.turn = turn.catch(() => undefined);
     return turn;
   }
 
-  forget() {
-    this.context = undefined;
-    this.installed = undefined;
+  forget(context?: InitScriptHost) {
+    if (context) this.installed.delete(context);
+    else this.installed.clear();
   }
 
   private install(context: InitScriptHost) {

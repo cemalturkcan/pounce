@@ -6,6 +6,11 @@ import { clearRules, finishInterceptions } from "../browser/network.ts";
 import { finishRecording } from "../browser/recording.ts";
 import type { Tab } from "../browser/tab.ts";
 import { ToolError } from "../shared/errors.ts";
+import { unlessDialog } from "../browser/dialogs.ts";
+import { pushEvent } from "../browser/tab.ts";
+import { downloadSavedEvent } from "../browser/tab-watch.ts";
+import { existsSync } from "node:fs";
+import { unfit } from "./sizes.ts";
 import { ScreenError, type Answer, type RequestOf, type ScreenContext } from "./request.ts";
 
 export const OWNER_HAS_TAB = "The owner has this tab in hand.";
@@ -70,15 +75,18 @@ async function releaseInput(tab: Tab) {
 export async function stopAgents(tab: Tab, signal?: AbortSignal) {
   const work = new Set([...(active.get(tab) ?? []), ...(active.get(tab.page.context()) ?? [])]);
   for (const action of work) action.interrupt();
-  await Promise.all([
-    stopConsent(tab),
-    finishInterceptions(tab),
-    ...[...work].map((action) => action.done),
-  ]);
+  await unlessDialog(
+    tab,
+    Promise.all([
+      stopConsent(tab),
+      finishInterceptions(tab),
+      ...[...work].map((action) => action.done),
+    ]),
+  );
   signal?.throwIfAborted();
-  await Promise.all([finishRecording(tab), clearRules(tab), pauseConsole(tab)]);
+  await Promise.all([finishRecording(tab), clearRules(tab), unlessDialog(tab, pauseConsole(tab))]);
   signal?.throwIfAborted();
-  await releaseInput(tab);
+  await unlessDialog(tab, releaseInput(tab));
 }
 
 const taking = new WeakMap<Tab, AbortController>();
@@ -92,7 +100,8 @@ async function give({ manager, screens }: ScreenContext, tab: Tab) {
   const screen = tab.screen;
   if (!screen?.holder) return;
   if (screen.holder.state === "held") {
-    await releaseInput(tab);
+    await unlessDialog(tab, releaseInput(tab));
+    await unfit(screens, tab);
     await Promise.all([tab.page.clearConsoleMessages(), tab.page.clearPageErrors()]);
     tab.loads += 1;
     const current = tab.documents.find((document) => document.id === tab.currentDocument);
@@ -102,8 +111,10 @@ async function give({ manager, screens }: ScreenContext, tab: Tab) {
     tab.lastSeenUrl = undefined;
     tab.humanInput = undefined;
   }
-  if (!tab.page.isClosed()) await resumeConsole(tab);
+  if (!tab.page.isClosed()) await unlessDialog(tab, resumeConsole(tab));
   screen.holder = null;
+  for (const file of tab.heldDownloads?.splice(0) ?? [])
+    if (existsSync(file)) pushEvent(tab, downloadSavedEvent(file));
   if (!screen.kept && !screens.hasSession(tab.owner))
     await manager.closeTab(tab.id, { reason: "turp" });
   else screens.changed(tab);
@@ -114,6 +125,19 @@ function followers({ manager }: ScreenContext, tab: Tab) {
   return state?.state === "taking" && leaders.get(state) === tab
     ? manager.listTabs().filter((other) => other.screen?.holder === state)
     : [tab];
+}
+
+export function heldTab(
+  { manager, signal }: ScreenContext,
+  request: { tab: string; hold: number },
+) {
+  const tab = manager.peekTab(request.tab);
+  if (!tab?.screen || tab.id !== request.tab || tab.closingByTool)
+    throw new ScreenError("unknown_tab", "This tab is not open.");
+  const { holder: held } = tab.screen;
+  if (signal.aborted || held?.state !== "held" || held.hold !== request.hold)
+    throw new ScreenError("stale", "The hold has ended.");
+  return tab;
 }
 
 export async function holder(
@@ -151,6 +175,7 @@ export async function holder(
       else waiting.signal.addEventListener("abort", () => reject(cancelled), { once: true });
     });
     await Promise.race([stopped.catch(() => interrupted), interrupted]);
+    await unfit(screens, tab);
     if (waiting.signal.aborted || tab.page.isClosed()) throw cancelled;
     const confirmed = screens.hold();
     for (const other of followers(context, tab)) {

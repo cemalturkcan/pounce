@@ -29,7 +29,9 @@ import {
 const requestInput = {
   tab: tabParam
     .optional()
-    .describe("Tab to take from_request from, and the page to run in for via page."),
+    .describe(
+      "Tab to take from_request from, and the page to run in for via page. The request has the cookies of a clean tab.",
+    ),
   from_request: z
     .number()
     .int()
@@ -73,7 +75,11 @@ const requestInput = {
     .describe("Character budget for the body in the result. Default 8000."),
 };
 
-async function sendRequest({ manager, store }: ToolDeps, input: ToolInput<typeof requestInput>) {
+async function sendRequest(
+  { manager, store }: ToolDeps,
+  input: ToolInput<typeof requestInput>,
+  owner: string,
+) {
   const tab = input.tab ? manager.getTab(input.tab) : undefined;
   const source =
     input.from_request === undefined
@@ -150,7 +156,8 @@ async function sendRequest({ manager, store }: ToolDeps, input: ToolInput<typeof
     responseHeaders = result.headers;
     payload = Buffer.from(result.base64, "base64");
   } else {
-    const context = await manager.ensureContext();
+    const context =
+      tab && manager.isClean(tab) ? tab.page.context() : await manager.contextFor(owner, url.href);
     const response = await context.request.fetch(url.href, {
       method,
       headers,
@@ -700,6 +707,6 @@ export function registerNetworkTools(server: McpServer, deps: ToolDeps) {
       "Replaying a request that changes data (POST, PUT, DELETE) repeats its effect. Bodies above max_chars and binary responses are saved to a file.",
     ].join("\n"),
     input: requestInput,
-    handler: (input) => sendRequest(deps, input),
+    handler: (input, owner) => sendRequest(deps, input, owner),
   });
 }

@@ -119,6 +119,16 @@ A tab:
 - **The reasons** of `closed`: `page`, the page closed itself; `agent`, a tool closed it; `owner`, in the window of a job;
   `turp`, the request `close` or the end of keeping; `session_ended`, with its session; `crashed`, the page crashed, and
   pounce closes such a tab; `browser_ended`.
+- **Filled: The cookies of a tab.** In the agents' browser all sessions share one set of cookies and site data, but for local
+  addresses: each session has a set of its own for those, so two jobs on two ports of one machine sign out without
+  touching each other. Local are `localhost`, private and link-local IP addresses, names without a dot, those below
+  `.localhost`, `.local`, `.test`, `.internal` and `.home.arpa`, and names that lead to such an IP address. The set lives in
+  memory, and goes with its session and the last of its tabs. `move` takes it to the new session when that has none yet.
+- **Filled:** The place of a tab is settled when it opens. A tool that would take it to an address of the other kind is refused
+  and told to open a new tab. A page with the shared cookies that leads to a local address gets no
+  answer there, and the agent is told; pounce goes by the name in the address then, and lets one without a dot pass. The tabs a page opens have the cookies of their opener.
+- **Filled:** `navigate` with `clean: true`, and `openTab(url, "clean")` in a script, open a tab with cookies of its own, for any
+  address. They go when it and the tabs its pages opened are closed. The owner's browser has none.
 - **A tab goes with its session**, unless it is kept or the owner has it. One of an ended session closes as soon as it is
   neither.
 - **Filled:** A reservation for tab ids must reach disk before any of the ids can be used. If it cannot be saved or
@@ -176,6 +186,9 @@ A tab:
   old tab and turning on the new one. Different panels can hear different tabs through one connection. A repeated
   `on` is still one listener. The last `off`, disconnect or tab close stops capture. Each packet is raw stereo Opus
   at 48 kHz. A slow connection misses packets rather than playing them late.
+- **Filled:** A tab with cookies of its own, a local or a clean one, is captured from within its page, which Chrome allows only
+  at `https` addresses and on this machine. Another `http` address has no sound there: `listen` is `failed`. A new document
+  goes on being heard.
 
 ## The owner's hand on a tab
 
@@ -201,6 +214,10 @@ A tab:
   one, and `number` is higher than the last one of this `hold`. Otherwise it is `stale`, nothing reaches the page, and
   nothing is tried again. `done` means that the browser has it.
 - Giving back, a `hold` that ends and a connection that ends release every key and button that is still down.
+- **Filled:** The size of a `fit` ends with its `hold` too: with `give`, with another `take`, and with the connection that
+  asked for it. The page gets back the size it had, also the one of a device that an agent emulates.
+- **Filled:** While a dialog is open the page takes no input: `input`, `go` and `copy` are `stale` until it is answered. An
+  `input` or `go` that opens one is `done` at once. A tab can be taken and given back while its dialog is open.
 
 An `action` by its `type`:
 
@@ -251,9 +268,22 @@ tab that cannot be closed stays shut.
 | `passkey`        |                                                                                                      | nothing: it needs the key at the PC                         |
 | `app`            | `link`                                                                                               | nothing: no app is opened                                   |
 
+- **Filled:** After the `download` messages of a new connection comes an `asks` for each question that is still open. A
+  question ends with its document, its frame, its field and its tab too, and with the use of another field.
+- **Filled:** An answer of another `type`, a date outside of `min` and `max`, an option that is disabled or not there, two
+  options or files where one is asked for, and a path that is not absolute are `invalid`; the question stays open.
+- **Filled:** No picker of the browser opens in a tab that is shown, not for the agents either; they set a field with `fill`.
+  No file means that the choice was called off, and the page is told so. No option of a `list` without `multiple`
+  leaves the choice as it is.
+- **Filled:** A camera, microphone, place or notification that an agent allowed for a test in the agents' browser is not
+  refused. In the owner's browser all of them are. A page that wants a picture of the screen or of a tab gets none, and
+  nothing is told.
+- **Filled:** `folder` goes to a site only from the tab in front of its window. In the agents' browser pounce brings it there
+  first; in the owner's, where no tab is brought forward, the answer can be `failed`.
 - The file at a path is given to the site as it is, under its own name.
 - While the agents have the tab they answer with their tools, and `asks` is only shown: there is no `hold` to answer with.
 - What a page prints comes as a `download`, a PDF.
+- **Filled:** The PDF is named after the title of the page, with `-` for a slash, and `page.pdf` without a title.
 
 ### Downloads
 
@@ -268,6 +298,8 @@ tab that cannot be closed stays shut.
 - `path` is there only when it is `complete`. The file is Turp's then, to move away.
 - `held` and `secret` say how the tab was when the download began, because the tab can be gone.
 - One that is on its way when its tab closes is `broken`, without a file.
+- **Filled:** `collect_download` leaves a complete file where it lies. The agents hear of a file that came while the owner had
+  the tab when it is given back, if the file is still there.
 
 ## A copy as a picture
 

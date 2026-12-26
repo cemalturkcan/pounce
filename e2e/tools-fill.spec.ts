@@ -18,7 +18,9 @@ afterAll(async () => {
 });
 
 async function onPage<T>(route: string, work: (tab: string) => Promise<T>) {
-  const tab = (await mcp.deps.manager.openTab("stdio")).id;
+  const { id: tab } = await mcp.deps.manager.openTab("stdio", "agents", "agent", {
+    address: site.url,
+  });
   try {
     await ok("navigate", { tab, url: `${site.url}${route}` });
     return await work(tab);

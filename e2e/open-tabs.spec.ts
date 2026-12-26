@@ -57,7 +57,7 @@ test("ask_pages with urls loads its pages while save_pages runs next to it", asy
 test.skipIf(process.env.WEB_AGENT_ENGINE === "playwright")(
   "a blocked popup is still reported when tabs open next to it",
   async () => {
-    const tab = openedTab(await ok("navigate", { url: "about:blank" }));
+    const tab = openedTab(await ok("navigate", { url: "about:blank", clean: true }));
     const [navigated] = await Promise.all([
       ok("navigate", { tab, url: `${fixture().url}/popup-onload` }),
       ...["/article", "/doc", "/counter"].map((route) =>
@@ -103,7 +103,7 @@ const userTabWatchedForBlur = async () => {
 
 test("a tab's first navigate never takes the front from the user's tab", async () => {
   const { user, blurs } = await userTabWatchedForBlur();
-  const tab = openedTab(await ok("navigate", { url: "about:blank" }));
+  const tab = openedTab(await ok("navigate", { url: "about:blank", clean: true }));
   await ok("navigate", { tab, url: `${fixture().url}/animate` });
   const count = await blurs();
   await ok("tabs", { close: [tab] });
@@ -198,9 +198,9 @@ test("closing an agent tab behind after a scroll on it leaves the tab in front w
 
 test("closing an agent tab behind that a script hovered leaves the tab in front where it is", async () => {
   const kept = await agentTabInFrontAfter(
-    () =>
+    (behind) =>
       ok("run_script", {
-        code: `const page = context.pages().find((candidate) => candidate.url().endsWith("/hover-menu")); await page.hover("#menu-label");`,
+        code: `await tab(${JSON.stringify(behind)}).hover("#menu-label");`,
       }),
     "/hover-menu",
   );

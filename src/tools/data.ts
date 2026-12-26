@@ -65,7 +65,7 @@ const storageInput = {
   area: z
     .enum(["cookies", "local", "session", "indexeddb"])
     .describe(
-      "cookies: the profile's cookie jar, shared by all tabs. local, session, indexeddb: localStorage, sessionStorage or IndexedDB of the origin the tab is on.",
+      "cookies: without tab, the cookies all sessions share and those this session has for local addresses; with tab, those of the tab. local, session, indexeddb: localStorage, sessionStorage or IndexedDB of the origin the tab is on.",
     ),
   action: z
     .enum(["list", "get", "set", "delete", "export"])
@@ -143,8 +143,7 @@ function storageRuleError(input: StorageInput) {
   return undefined;
 }
 
-async function manageCookies({ manager, store }: ToolDeps, input: StorageInput) {
-  const context = await manager.ensureContext();
+async function manageCookies({ manager, store }: ToolDeps, input: StorageInput, owner: string) {
   const tab = input.tab ? manager.getTab(input.tab) : undefined;
 
   if (input.action === "set") {
@@ -154,6 +153,8 @@ async function manageCookies({ manager, store }: ToolDeps, input: StorageInput) 
       throw new ToolError(
         "set needs domain, url, or tab to know which site the cookie belongs to.",
       );
+    const address = input.domain ? `http://${input.domain.replace(/^\./, "")}` : url;
+    const context = tab?.page.context() ?? (await manager.contextFor(owner, address ?? ""));
     await context.addCookies([
       {
         name: input.key,
@@ -181,12 +182,19 @@ async function manageCookies({ manager, store }: ToolDeps, input: StorageInput) 
     input.action === "delete"
       ? cookieDomainMatches
       : (cookieDomain: string, wanted: string) => cookieDomain.toLowerCase().includes(wanted);
-  const cookies = (await context.cookies(tab ? [tab.page.url()] : undefined))
-    .filter((cookie) => !domain || domainMatches(cookie.domain, domain))
-    .filter((cookie) => !input.key || cookie.name === input.key);
+  const contexts = tab ? [tab.page.context()] : await manager.contextsOf(owner);
+  const found = await Promise.all(
+    contexts.map(async (context) =>
+      (await context.cookies(tab ? [tab.page.url()] : undefined))
+        .filter((cookie) => !domain || domainMatches(cookie.domain, domain))
+        .filter((cookie) => !input.key || cookie.name === input.key)
+        .map((cookie) => ({ context, cookie })),
+    ),
+  );
+  const cookies = found.flat().map(({ cookie }) => cookie);
 
   if (input.action === "delete") {
-    await inSequence(cookies, (cookie) =>
+    await inSequence(found.flat(), ({ context, cookie }) =>
       context.clearCookies({ name: cookie.name, domain: cookie.domain, path: cookie.path }),
     );
     return `Deleted ${cookies.length} cookies.`;
@@ -313,10 +321,10 @@ async function readStorage(
   );
 }
 
-function storage(deps: ToolDeps, input: StorageInput, signal: AbortSignal) {
+function storage(deps: ToolDeps, input: StorageInput, owner: string, signal: AbortSignal) {
   const broken = storageRuleError(input);
   if (broken) throw new ToolError(broken);
-  if (input.area === "cookies" || !input.tab) return manageCookies(deps, input);
+  if (input.area === "cookies" || !input.tab) return manageCookies(deps, input, owner);
   const ended = new AbortController();
   return pageBound(
     readStorage(deps, input.tab, input.area, input, AbortSignal.any([signal, ended.signal])),
@@ -573,6 +581,6 @@ export function registerDataTools(server: McpServer, deps: ToolDeps) {
     description:
       "Read and change cookies (area cookies: list, set, delete, export), or read a tab's localStorage, sessionStorage or IndexedDB (area local, session or indexeddb: list, get, export). list shows matching cookies with their attributes, or storage keys with value sizes and IndexedDB database/store names with record counts; get returns one storage value, or every record of one IndexedDB store, clipped to max_chars with the full value saved to a file; set adds or replaces one cookie, which is then sent with matching requests; delete removes cookies of one site: it needs tab or domain, and key narrows it to one cookie name; export writes everything matching to a JSON file with raw, unmasked values (cookie exports are kept until you delete them, storage exports are deleted after 7 days). Use it to check whether a site's session cookie is there or has expired, to set a cookie a test or feature flag needs, to sign out of one site, or to see the tokens, settings and app state a site keeps in the browser. Deleting or replacing a session cookie signs the user out of that site. localStorage, sessionStorage and IndexedDB are changed with evaluate.",
     input: storageInput,
-    handler: (input, _owner, signal) => storage(deps, input, signal),
+    handler: (input, owner, signal) => storage(deps, input, owner, signal),
   });
 }

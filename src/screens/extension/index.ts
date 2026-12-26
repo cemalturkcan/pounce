@@ -5,6 +5,8 @@ import manifest from "./manifest.json" with { type: "json" };
 import capture from "./capture.extension.js" with { type: "text" };
 import worker from "./worker.extension.js" with { type: "text" };
 
+export const ownTabSound = `if (!globalThis.startSound) { ${capture} }`;
+
 const files = {
   "manifest.json": JSON.stringify(manifest),
   "capture.html": '<!doctype html><title>Tab sound</title><script src="capture.js"></script>',

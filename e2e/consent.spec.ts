@@ -116,10 +116,11 @@ test("WEB_AGENT_AUTO_CONSENT=reject rejects and off leaves the banner", async ()
 
 test("automatic consent never acts on a tab the session does not own", async () => {
   await withServer(undefined, async (server) => {
-    const context = await server.deps.manager.ensureContext();
+    const url = `${fixture.url}/consent/en`;
+    const context = await server.deps.manager.contextFor("stdio", url);
     const page = await context.newPage();
     const tab = server.deps.manager.tabOf(page)?.id ?? "";
-    await server.ok("navigate", { tab, url: `${fixture.url}/consent/en` });
+    await server.ok("navigate", { tab, url });
     await sleep(1800);
     expect(await stateOf(server, tab)).toBe("pending");
   });

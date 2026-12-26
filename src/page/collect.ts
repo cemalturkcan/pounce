@@ -202,7 +202,7 @@ async function guarded<T extends SaveInput>(
 
 async function collectOne(
   manager: BrowserManager,
-  openTab: () => Promise<Tab>,
+  openTab: (address: string) => Promise<Tab>,
   dir: string,
   input: CollectInput,
   url: string,
@@ -211,7 +211,7 @@ async function collectOne(
 ): Promise<CollectedPage> {
   const base = collectedBase({ index: index + 1, url });
   const result: CollectedPage = { index: index + 1, url, files: [] };
-  const tab = await openTab();
+  const tab = await openTab(url);
   started();
   tab.unattended = true;
   const releaseRendering = manager.holdRendering(tab);
@@ -562,8 +562,8 @@ async function saveBody(
 
 export function serializedOpener(manager: BrowserManager, owner: string) {
   let opening: Promise<unknown> = Promise.resolve();
-  return () => {
-    const next = opening.then(() => manager.openTab(owner));
+  return (address: string) => {
+    const next = opening.then(() => manager.openTab(owner, "agents", "agent", { address }));
     opening = next.catch(() => undefined);
     return next;
   };

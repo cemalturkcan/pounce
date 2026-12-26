@@ -164,7 +164,7 @@ describe("non-HTML responses", () => {
   });
 
   test("read_page on a JSON tab returns the body an intercept rule patched, from the tab's one request", async () => {
-    const tab = openedTab(await ok("navigate", { url: "about:blank" }));
+    const tab = openedTab(await ok("navigate", { url: "about:blank", clean: true }));
     try {
       const route = `/files/data.json?patched=${Date.now()}`;
       await ok("intercept", {
@@ -185,7 +185,7 @@ describe("non-HTML responses", () => {
   });
 
   test("read_page on a JSON tab returns an intercept rule's mocked body without asking the server", async () => {
-    const tab = openedTab(await ok("navigate", { url: "about:blank" }));
+    const tab = openedTab(await ok("navigate", { url: "about:blank", clean: true }));
     try {
       const route = `/files/data.json?mocked=${Date.now()}`;
       await ok("intercept", {

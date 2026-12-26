@@ -15,6 +15,7 @@ import {
   type ServerMessage,
   type TurpMessage,
 } from "../src/screens/messages.ts";
+import type { BrowserManager } from "../src/browser/manager.ts";
 import type { Tab } from "../src/browser/tab.ts";
 import { ScreenTabs } from "../src/screens/tabs.ts";
 import { callTool, okTool, startMcpHarness } from "../tests/mcpHarness.ts";
@@ -372,7 +373,12 @@ test("a repeated request id cannot undo a confirmed change", async () => {
 });
 
 async function heldPage(
-  check: (tab: Tab, state: ScreenTabs, events: ServerMessage[]) => Promise<void>,
+  check: (
+    tab: Tab,
+    state: ScreenTabs,
+    events: ServerMessage[],
+    manager: BrowserManager,
+  ) => Promise<void>,
 ) {
   const harness = await startMcpHarness({ name: "held-page" });
   try {
@@ -385,8 +391,8 @@ async function heldPage(
       (event) => events.push(event),
     );
     manager.screens = state;
-    const tab = await manager.openTab(session, "agents", "owner");
-    await check(tab, state, events);
+    const tab = await manager.openTab(session, "agents", "owner", { address: fixture.url });
+    await check(tab, state, events, manager);
   } finally {
     await harness.close();
   }
@@ -407,8 +413,8 @@ test("a private field marks only its held document and never sends the value", a
 });
 
 test("a browser ending removes its held tabs", async () => {
-  await heldPage(async (tab, state, events) => {
-    await tab.page.context().close();
+  await heldPage(async (tab, state, events, manager) => {
+    await (await manager.ensureContext()).close();
     expect(events.filter((event) => event.kind === "closed")).toEqual([
       { kind: "closed", tab: tab.id, reason: "browser_ended" },
     ]);

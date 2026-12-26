@@ -48,7 +48,7 @@ const ownerTab = z.strictObject({
   lookedAt: time.nullable(),
 });
 
-const ask = z.discriminatedUnion("type", [
+export const ask = z.discriminatedUnion("type", [
   z.strictObject({
     type: z.literal("dialog"),
     dialog: z.enum(["alert", "confirm", "prompt", "beforeunload"]),

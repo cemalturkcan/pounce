@@ -42,9 +42,25 @@ async function start(name: string, path: string) {
   expect(existsSync(path), path).toBe(true);
 }
 
+const PAGE = { contentType: "text/html", body: "<title>Sound</title>" };
+
 async function tone(hz: number) {
   const tab = await harness.deps.manager.openTab("stdio");
-  await tab.page.goto(site.url.href);
+  await tab.page.route("https://sound.example/", (route) => route.fulfill(PAGE));
+  await tab.page.goto("https://sound.example/");
+  await play(tab, hz);
+  return tab;
+}
+
+async function localTone(hz: number) {
+  const address = site.url.href;
+  const tab = await harness.deps.manager.openTab("stdio", "agents", "agent", { address });
+  await tab.page.goto(address);
+  await play(tab, hz);
+  return tab;
+}
+
+async function play(tab: Tab, hz: number) {
   await tab.page.evaluate((frequency) => {
     const context = new AudioContext({ sampleRate: 48000 });
     const wave = context.createOscillator();
@@ -54,7 +70,6 @@ async function tone(hz: number) {
     document.body.addEventListener("click", () => void context.resume());
   }, hz);
   await tab.page.mouse.click(10, 10);
-  return tab;
 }
 
 beforeAll(async () => {
@@ -246,6 +261,41 @@ test("no stream reaches the private PipeWire sink with or without a listener", a
   expect(await peer.listen(first, false)).toMatchObject({ kind: "done" });
   expect(await captured(0)).toBe(0);
   expect(pulse("list", "short", "sink-inputs")).toBe("");
+});
+
+test("a tab with the local cookies of its job is heard, alone and beside a shared one", async () => {
+  const tab = await localTone(1500);
+  const [local, shared] = await Promise.all([connect().hear(tab), connect().hear(first)]);
+  expect([local, shared]).toEqual([[1500], [750]]);
+});
+
+test("a tab with the local cookies of its job is heard again after it goes off and on", async () => {
+  const tab = await localTone(1500);
+  const peer = connect();
+  expect(await peer.hear(tab)).toEqual([1500]);
+  expect(await peer.listen(tab, false)).toMatchObject({ kind: "done" });
+  expect(await peer.hear(tab)).toEqual([1500]);
+});
+
+test("a tab with the local cookies of its job is still heard on its next page", async () => {
+  const tab = await localTone(1500);
+  const peer = connect();
+  expect(await peer.hear(tab)).toEqual([1500]);
+  await tab.page.goto(site.url.href + "next");
+  await play(tab, 750);
+  expect(
+    await repeatUntil(async () => ((await peer.audio(tab)).includes(750) ? "heard" : undefined), {
+      giveUp: (i) => i > 20,
+    }),
+  ).toBe("heard");
+});
+
+test("the size of a page stays when somebody listens to it", async () => {
+  const tab = await localTone(1500);
+  const size = () => tab.page.evaluate(() => [innerWidth, innerHeight]);
+  const before = await size();
+  await connect().hear(tab);
+  expect(await size()).toEqual(before);
 });
 
 test("closing a sounding tab releases its capture", async () => {

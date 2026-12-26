@@ -52,15 +52,37 @@ function localAddress(address: string): boolean {
   );
 }
 
-async function publicAddress(input: string) {
+const plainHost = (hostname: string) => hostname.replace(/^\[|\]$|\.$/g, "");
+
+function webHost(input: string) {
   const url = URL.parse(input);
-  if (!url || !/^https?:$/.test(url.protocol)) return false;
-  const host = url.hostname.replace(/^\[|\]$|\.$/g, "");
-  if (localAddress(host)) return false;
-  if (isIP(host)) return true;
-  if (!host.includes(".") || /\.(test|local|internal|home\.arpa)$/.test(host)) return false;
-  const addresses = await lookup(host, { all: true }).catch(() => []);
-  return addresses.length > 0 && addresses.every(({ address }) => !localAddress(address));
+  return url && /^https?:$/.test(url.protocol) ? plainHost(url.hostname) : undefined;
+}
+
+export function localName(hostname: string) {
+  const host = plainHost(hostname);
+  if (localAddress(host)) return true;
+  if (isIP(host)) return false;
+  return !host.includes(".") || /\.(test|local|internal|home\.arpa)$/.test(host);
+}
+
+async function addressesOf(host: string) {
+  if (isIP(host)) return [host];
+  const found = await lookup(host, { all: true }).catch(() => []);
+  return found.map(({ address }) => address);
+}
+
+async function publicAddress(input: string) {
+  const host = webHost(input);
+  if (host === undefined || localName(host)) return false;
+  const addresses = await addressesOf(host);
+  return addresses.length > 0 && !addresses.some(localAddress);
+}
+
+export async function localPage(input: string) {
+  const host = webHost(input);
+  if (host === undefined) return false;
+  return localName(host) || (await addressesOf(host)).some(localAddress);
 }
 
 export async function checkAddress(browser: BrowserName, url: string, selfMade = false) {

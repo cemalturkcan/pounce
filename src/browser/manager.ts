@@ -35,6 +35,8 @@ import {
   protectAccountTab,
   stopPopupDocument,
 } from "./browsers.ts";
+import { CookieSets, guardSharedCookies, type TabPlace } from "./clean-tabs.ts";
+import { followDownloads } from "./downloads.ts";
 import { belongsElsewhere, nextFrame, ownerWindow, RenderKeeper } from "./foreground.ts";
 import { installPasskeyHook, PASSKEY_KEY } from "./page-hooks.ts";
 import { consoleCaptureSites, setConsoleCapture } from "../page/sites.ts";
@@ -51,7 +53,8 @@ import {
   UNCLAIMED_OWNER,
 } from "./tab.ts";
 import { describeMissingTab, TabCounter, TabHistory } from "./tab-ids.ts";
-import { type TabHost, watchDialogs, watchTab } from "./tab-watch.ts";
+import { reserveFor, tellSaved, type TabHost, watchDialogs, watchTab } from "./tab-watch.ts";
+import { writeFile } from "node:fs/promises";
 
 const CLOSE_TIMEOUT_MS = 10_000;
 export const ACTION_TIMEOUT_MS = 8_000;
@@ -92,6 +95,7 @@ export class BrowserManager {
   private shuttingDown = false;
   private readonly host: Omit<TabHost, "config" | "profile">;
   private windowOpener?: Tab;
+  private readonly cookies: CookieSets;
   private readonly rendering = new RenderKeeper();
 
   constructor(config: Config) {
@@ -111,6 +115,10 @@ export class BrowserManager {
         void this.closeTab(tab.id, { reason: "crashed" }).catch(() => this.onClose(tab, "crashed"));
       },
       closed: (tab) => this.onClose(tab),
+      downloading: (tab, download, saving) => {
+        if (tab.screen) this.screens?.downloads.begin(tab, download, saving);
+        void saving.catch(() => undefined).finally(this.cookies.hold(tab.page.context()));
+      },
       popupSince: (at, opener) => {
         if (
           this.openedPopups.some(
@@ -124,6 +132,19 @@ export class BrowserManager {
         return opening ? "opening" : undefined;
       },
     };
+    const { agents } = this.lives;
+    this.cookies = new CookieSets(agents, {
+      session: (browser) => this.browserCDPSession(browser),
+      equip: (context, id) => this.equip(context, agents, id),
+      dropped: (context) => {
+        agents.profile.forget(context);
+        agents.consoleHook.forget(context);
+      },
+      inUse: (context) =>
+        this.listTabs().some(
+          (tab) => tab.page.context() === context && tab.owner !== UNCLAIMED_OWNER,
+        ),
+    });
     this.ids = new TabCounter(config.dataDir);
     this.history = new TabHistory(config.dataDir, () => this.listTabs().map(sighting));
     setInterval(() => {
@@ -217,16 +238,31 @@ export class BrowserManager {
     }
   }
 
-  private async prepare(context: BrowserContext, life: BrowserLife) {
+  private async equip(context: BrowserContext, life: BrowserLife, id?: string) {
     const { config } = life;
     context.setDefaultTimeout(ACTION_TIMEOUT_MS);
     context.setDefaultNavigationTimeout(NAVIGATION_TIMEOUT_MS);
     if (config.engine === "patchright") skipInjectRoute(context);
     await life.consoleHook.apply(context, await consoleCaptureSites(config.sitesDir));
     await context.addInitScript(installPasskeyHook, PASSKEY_KEY);
-    await life.profile.apply(context);
+    await life.profile.apply(context, id);
+    const browser = context.browser();
+    if (browser) await followDownloads(await this.browserCDPSession(browser), config, id);
+    if (life.name === "owner") return;
+    context.on("page", (page) => this.adopt(page, life));
+    watchDialogs(context, (page) => this.adopt(page, life));
+    for (const page of context.pages()) this.adopt(page, life);
+  }
+
+  private async prepare(context: BrowserContext, life: BrowserLife) {
+    const browser = context.browser();
+    if (browser) {
+      const session = await this.browserCDPSession(browser);
+      session.on("Browser.downloadWillBegin", (event) => this.screens?.downloads.arriving(event));
+      session.on("Browser.downloadProgress", (event) => this.screens?.downloads.arrived(event));
+    }
+    await this.equip(context, life);
     if (life.name === "owner") {
-      const browser = context.browser();
       if (!browser) throw new ToolError("The owner's browser ended.");
       await context.addInitScript(stopPopupDocument);
       await guardDocuments(await this.browserCDPSession(browser), (id) =>
@@ -244,10 +280,15 @@ export class BrowserManager {
         if (this.openingBehind.has(page.url())) this.adopt(page, life);
       });
       watchDialogs(context, (page) => this.byPage.get(page));
-    } else {
-      context.on("page", (page) => this.adopt(page, life));
-      watchDialogs(context, (page) => this.adopt(page, life));
-      for (const page of context.pages()) this.adopt(page, life);
+    } else if (browser) {
+      await guardSharedCookies(await this.browserCDPSession(browser), (targetId) =>
+        this.listTabs().find(
+          (tab) =>
+            tab.targetId === targetId &&
+            tab.owner !== UNCLAIMED_OWNER &&
+            tab.page.context() === context,
+        ),
+      );
     }
     await this.watchOpenedTargets(context).catch((cause: unknown) =>
       logEvent("target_watch_failed", { error: messageOf(cause) }, "warn"),
@@ -275,6 +316,7 @@ export class BrowserManager {
 
   private reset(life: BrowserLife) {
     life.consoleHook.forget();
+    if (life.name === "agents") this.cookies.clear();
     if (this.shuttingDown) logEvent("browser_closed", { browser: life.name, reason: "shutdown" });
     else
       logEvent(
@@ -382,7 +424,7 @@ export class BrowserManager {
     tab.openerId = parent.id;
     if (parent.screen && this.screens) {
       void this.screens
-        .opened(tab, parent)
+        .opened(this, tab, parent)
         .then(async () => {
           if (!this.screens?.hasSession(tab.owner) && !survivesEnd(tab) && !tab.page.isClosed())
             await this.closeTab(tab.id, { reason: "session_ended" });
@@ -399,13 +441,26 @@ export class BrowserManager {
     );
   }
 
+  private async closeSeen(tab: Tab) {
+    const context = tab.page.context();
+    const shared = this.lives[tab.browser].context;
+    if (shared && shared !== context) await shared.cookies(tab.page.url()).catch(() => undefined);
+    const ended =
+      this.shuttingDown ||
+      !shared ||
+      shared.isClosed() ||
+      this.lives[tab.browser].context !== shared ||
+      !context.browser()?.isConnected();
+    this.screens?.closed(tab, ended ? "browser_ended" : "page");
+  }
+
   private onClose(tab: Tab, reason?: CloseReason) {
     if (!this.tabs.delete(tab.id)) return;
-    if (tab.screen) {
-      const context = tab.page.context();
-      const ended = this.shuttingDown || context.isClosed() || !context.browser()?.isConnected();
-      this.screens?.closed(tab, reason ?? tab.closeReason ?? (ended ? "browser_ended" : "page"));
-    }
+    const told = reason ?? tab.closeReason;
+    if (tab.screen && told) this.screens?.closed(tab, told);
+    else if (tab.screen) void this.closeSeen(tab);
+    this.screens?.downloads.tabClosed(tab);
+    this.cookies.settle(tab.page.context());
     if (this.windowOpener === tab) this.windowOpener = undefined;
     for (const check of tab.popupChecks) check.finish(false);
     if (!tab.closingByTool && !this.shuttingDown && !tab.screen?.holder)
@@ -527,10 +582,15 @@ export class BrowserManager {
     owner: string,
     browser: BrowserName = "agents",
     openedBy: "agent" | "owner" = "agent",
+    place: TabPlace = {},
   ) {
     const endWork = this.beginWork(owner);
+    let release: (() => void) | undefined;
     try {
-      const context = await this.ensureContext(browser);
+      const shared = await this.ensureContext(browser);
+      const context =
+        browser === "agents" ? await this.cookies.contextFor(shared, owner, place) : shared;
+      release = this.cookies.hold(context);
       const blank =
         browser === "agents"
           ? await this.claimBlankTab(
@@ -544,7 +604,7 @@ export class BrowserManager {
       if (this.screens) {
         try {
           if (openedBy === "agent") agentWork()?.enter(tab);
-          await this.screens.opened(tab, openedBy);
+          await this.screens.opened(this, tab, openedBy);
         } catch (cause) {
           await this.closeTab(tab.id, { reason: "turp" }).catch(() => undefined);
           throw cause;
@@ -552,8 +612,47 @@ export class BrowserManager {
       }
       return tab;
     } finally {
+      release?.();
       endWork();
     }
+  }
+
+  isClean(tab: Tab) {
+    return this.cookies.isClean(tab.page.context());
+  }
+
+  sharesCookiesWithLocal(tab: Tab, address: string) {
+    return this.cookies.sharedAt(tab, address);
+  }
+
+  checkPlace(tab: Tab, address: string) {
+    return this.cookies.checkPlace(tab, address);
+  }
+
+  handOver(tab: Tab, owner: string) {
+    tab.owner = owner;
+    this.cookies.handOver(tab, owner);
+  }
+
+  async contextFor(owner: string, address: string) {
+    const shared = await this.ensureContext();
+    if (this.active.getStore()?.name === "owner") return shared;
+    return this.cookies.contextFor(shared, owner, { address });
+  }
+
+  async contextsOf(owner: string) {
+    const shared = await this.ensureContext();
+    const own =
+      this.active.getStore()?.name === "owner" ? undefined : await this.cookies.jobContext(owner);
+    return own ? [shared, own] : [shared];
+  }
+
+  async savePrinted(tab: Tab, title: string, pdf: Buffer) {
+    const name = `${title.trim().replaceAll(/[\\/]/g, "-") || "page"}.pdf`;
+    const file = await reserveFor(this.lives[tab.browser].config, tab, name);
+    await writeFile(file, pdf);
+    tellSaved(tab, file);
+    await this.screens?.downloads.printed(tab, name, file);
   }
 
   private async openBehind(context: BrowserContext, owner: string, name: BrowserName) {
@@ -571,6 +670,7 @@ export class BrowserManager {
     try {
       const session = await this.browserCDPSession(browser);
       const { targetId } = await session.send("Target.createTarget", {
+        browserContextId: this.cookies.idOf(context),
         url: marker,
         background: true,
         focus: false,
@@ -662,7 +762,7 @@ export class BrowserManager {
     if (!canClose()) return false;
     const context = tab.page.context();
     const open = context.pages().filter((page) => !page.isClosed());
-    if (tab.browser === "agents" && open.length <= 1) await this.openKeeper(context);
+    if (context === this.lives.agents.context && open.length <= 1) await this.openKeeper(context);
     if (!canClose()) return false;
     tab.closeReason = reason;
     tab.closingByTool = true;
@@ -743,6 +843,7 @@ export class BrowserManager {
     const orphan = () => {
       const owned = this.tabsOf(owner);
       for (const tab of owned) orphanTab(tab);
+      this.cookies.ended(owner);
       return owned.length;
     };
     if (this.workingOwners.has(owner)) this.endedOwners.set(owner, orphan);
@@ -754,6 +855,7 @@ export class BrowserManager {
       const outcomes = await this.closeTabsOf(owner);
       for (const { tab, failure } of outcomes)
         if (failure !== undefined && !tab.screen) orphanTab(tab);
+      this.cookies.ended(owner);
       return outcomes.filter(({ failure }) => failure === undefined).length;
     };
     if (this.workingOwners.has(owner)) this.endedOwners.set(owner, () => void end());

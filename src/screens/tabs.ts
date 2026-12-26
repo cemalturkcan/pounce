@@ -1,9 +1,13 @@
 import { z } from "zod";
 import { parseJson } from "../shared/decode.ts";
 import { isDeepStrictEqual } from "node:util";
+import { Downloads } from "../browser/downloads.ts";
+import { Asks } from "./asks.ts";
 import { stopAgents } from "./holder.ts";
 import { checkAddress } from "../browser/browsers.ts";
+import type { BrowserManager } from "../browser/manager.ts";
 import type { CloseReason, ScreenTab, Tab } from "../browser/tab.ts";
+import type { CDPSession } from "playwright-core";
 import {
   ScreenError,
   type Answer,
@@ -60,11 +64,15 @@ export class ScreenTabs {
   readonly path: string;
   readonly hasSession: (session: string) => boolean;
   readonly broadcast: Send;
+  readonly asks: Asks;
+  readonly downloads: Downloads;
 
   constructor(path: string, hasSession: (session: string) => boolean, broadcast: Send) {
     this.path = path;
     this.hasSession = hasSession;
     this.broadcast = broadcast;
+    this.asks = new Asks(broadcast);
+    this.downloads = new Downloads(broadcast);
   }
 
   list() {
@@ -76,7 +84,7 @@ export class ScreenTabs {
     return { state: "held", hold: this.lastHold } as const;
   }
 
-  async opened(tab: Tab, source: "agent" | "owner" | Tab) {
+  async opened(manager: BrowserManager, tab: Tab, source: "agent" | "owner" | Tab) {
     if (tab.screen || tab.page.isClosed()) return;
     const parent = source === "agent" || source === "owner" ? undefined : source.screen;
     const opened: ScreenTab["opened"] =
@@ -93,7 +101,12 @@ export class ScreenTabs {
       secret: parent?.secret ?? false,
     };
     if (tab.screen.holder) await stopAgents(tab);
-    const session = await tab.session;
+    await this.asks.watch(tab, manager);
+    await this.observe(tab, await tab.session);
+    if (!tab.screenSize) await this.measure(tab);
+  }
+
+  async observe(tab: Tab, session: CDPSession) {
     const worldName = "pounce-screen";
     const name = "pounceScreen";
     session.on("Runtime.bindingCalled", (event) => {
@@ -120,16 +133,16 @@ export class ScreenTabs {
       source: `(${observeScreen.toString()})(${name})`,
       runImmediately: true,
     });
-    const measure = async () => {
-      const {
-        cssLayoutViewport: { clientWidth: width, clientHeight: height },
-      } = await session.send("Page.getLayoutMetrics");
-      if (width > 0 && height > 0) {
-        tab.screenSize = { width, height };
-        this.changed(tab);
-      }
-    };
-    if (!tab.screenSize) await measure();
+  }
+
+  async measure(tab: Tab) {
+    const {
+      cssLayoutViewport: { clientWidth: width, clientHeight: height },
+    } = await (await tab.session).send("Page.getLayoutMetrics");
+    if (width > 0 && height > 0) {
+      tab.screenSize = { width, height };
+      this.changed(tab);
+    }
   }
 
   changed(tab: Tab) {
@@ -147,9 +160,12 @@ export class ScreenTabs {
     if (isDeepStrictEqual(previous, state)) return;
     this.current.set(tab.id, state);
     this.broadcast({ kind: previous ? "changed" : "opened", tab: state });
+    if (previous && previous.document !== state.document)
+      this.asks.endWhere(tab, ({ message }) => message.document !== state.document);
   }
 
   closed(tab: Tab, reason: CloseReason) {
+    this.asks.endWhere(tab, () => true);
     if (this.current.delete(tab.id)) this.broadcast({ kind: "closed", tab: tab.id, reason });
   }
 }
@@ -171,7 +187,7 @@ async function open(
     throw new ScreenError("refused", "This address cannot be opened in this browser.");
   }
   requireSession(screens, session);
-  const tab = await manager.openTab(session, browser, "owner");
+  const tab = await manager.openTab(session, browser, "owner", { address });
   try {
     const holder = tab.screen?.holder;
     if (holder?.state !== "held")
@@ -199,7 +215,7 @@ export async function tabs(
       requireSession(screens, request.session);
       if (screens.hasSession(tab.owner) || !(tab.screen.kept || tab.screen.holder))
         throw new ScreenError("refused", "Only a kept or held tab of an ended session can move.");
-      tab.owner = request.session;
+      manager.handOver(tab, request.session);
       screens.changed(tab);
       break;
     case "keep":

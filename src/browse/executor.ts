@@ -42,7 +42,7 @@ const mediaType = z.enum(["image/jpeg", "image/png", "image/webp"]).catch("image
 const TALL_SCREENSHOT = /saved to (\S+\.jpg)\. The page is \d+px tall/;
 
 type BrowseStart =
-  | { kind: "open"; url: string; openTab: () => Promise<Tab> }
+  | { kind: "open"; url: string; openTab: (address: string) => Promise<Tab> }
   | { kind: "tab"; tab: Tab };
 
 type BrowseExecutorOptions = {
@@ -155,7 +155,7 @@ export async function openBrowseExecutor(
     startUrl = callerTab.page.url();
   } else {
     const tab = await untilAborted(
-      options.start.openTab(),
+      options.start.openTab(options.start.url),
       options.signal,
       () => new Error("cancelled"),
     );

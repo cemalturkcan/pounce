@@ -104,6 +104,7 @@ export type Tab = {
   widgetWaitRoute?: number;
   popupChecks: Set<PopupCheck>;
   downloads: { at: number; name: string; saving: Promise<string> }[];
+  heldDownloads?: string[];
   openerId?: string;
   lastSeenUrl?: string;
   title?: string;

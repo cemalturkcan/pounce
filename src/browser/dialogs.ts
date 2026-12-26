@@ -84,8 +84,14 @@ export async function raceDialog<T>(
   onDialog: (dialog: PendingDialog) => T,
 ): Promise<T> {
   let watcher: ((dialog: PendingDialog) => void) | undefined;
-  const opened = new Promise<T>((resolve) => {
-    watcher = (dialog) => resolve(onDialog(dialog));
+  const opened = new Promise<T>((resolve, reject) => {
+    watcher = (dialog) => {
+      try {
+        resolve(onDialog(dialog));
+      } catch (cause) {
+        reject(cause);
+      }
+    };
     tab.dialogWatchers.add(watcher);
   });
   work.catch(() => undefined);
@@ -94,6 +100,11 @@ export async function raceDialog<T>(
   } finally {
     if (watcher) tab.dialogWatchers.delete(watcher);
   }
+}
+
+export async function unlessDialog(tab: Tab, work: Promise<unknown>) {
+  if (tab.dialog) return void work.catch(() => undefined);
+  await raceDialog<unknown>(tab, work, () => undefined);
 }
 
 const ALREADY_CLOSED = /no dialog is showing|already handled/i;

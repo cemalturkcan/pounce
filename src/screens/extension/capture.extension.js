@@ -1,11 +1,26 @@
 const captures = new Map();
 
-globalThis.startSound = async (id, targetId) => {
+async function otherTab(targetId) {
   const streamId = await chrome.runtime.sendMessage({ targetId });
   if (!streamId) throw new Error("Cannot capture this tab.");
-  const stream = await navigator.mediaDevices.getUserMedia({
+  return navigator.mediaDevices.getUserMedia({
     audio: { mandatory: { chromeMediaSource: "tab", chromeMediaSourceId: streamId } },
   });
+}
+
+async function ownTab() {
+  const stream = await navigator.mediaDevices.getDisplayMedia({
+    preferCurrentTab: true,
+    video: true,
+    audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+  });
+  for (const picture of stream.getVideoTracks()) picture.stop();
+  return stream;
+}
+
+globalThis.startSound = async (id, targetId) => {
+  if (captures.has(id)) return;
+  const stream = await (targetId ? otherTab(targetId) : ownTab());
   const [track] = stream.getAudioTracks();
   let encoder;
   function stop() {

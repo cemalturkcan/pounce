@@ -7,6 +7,7 @@ import { runCommand } from "../cli/process.ts";
 import { logEvent } from "../log/logger.ts";
 import { repeatUntil } from "../shared/async.ts";
 import type { BrowserLife } from "./browsers.ts";
+import { arrivingDownloads } from "./downloads.ts";
 import { clearStaleProfileLock } from "./profile-lock.ts";
 import type { BrowserContext, BrowserType } from "playwright-core";
 import { LEGACY_SERVICE, SERVICE_NAME } from "../cli/daemon-control.ts";
@@ -54,19 +55,25 @@ export function sandboxLaunchError(cause: unknown, sandbox: boolean) {
   );
 }
 
+export function contextOptions(config: Config) {
+  return {
+    viewport: null,
+    colorScheme: null,
+    locale: config.locale,
+    timezoneId: config.timezoneId,
+    acceptDownloads: true,
+  };
+}
+
 export function launchOptions(config: Config) {
   return {
+    ...contextOptions(config),
     handleSIGINT: false,
     handleSIGTERM: false,
     handleSIGHUP: false,
     channel: config.executablePath ? undefined : config.channel,
     executablePath: config.executablePath,
     headless: config.headless,
-    viewport: null,
-    colorScheme: null,
-    locale: config.locale,
-    timezoneId: config.timezoneId,
-    acceptDownloads: true,
     ignoreDefaultArgs: ["--password-store=basic", "--use-mock-keychain", "--disable-sync"],
     chromiumSandbox: config.chromeSandbox,
     args: [
@@ -146,6 +153,7 @@ async function agentsOptions(config: Config) {
   options.ignoreDefaultArgs.push("--disable-extensions", "--mute-audio");
   options.args.push(
     "--disable-audio-output",
+    "--auto-accept-this-tab-capture",
     "--enable-unsafe-extension-debugging",
     "--allowlisted-extension-id=" + (await installSoundExtension(config.dataDir)),
   );
@@ -206,6 +214,8 @@ export async function launchBrowser(
   acting: () => boolean,
 ) {
   await mkdir(config.profileDir, { recursive: true });
+  const downloadsPath = arrivingDownloads(config);
+  await mkdir(downloadsPath, { recursive: true });
   const profile = await realpath(config.profileDir);
   if (profile === (await realpath(otherProfileDir).catch(() => undefined)))
     throw new ToolError("The two browsers need different profiles.");
@@ -219,7 +229,11 @@ export async function launchBrowser(
   const options = name === "owner" ? ownerOptions(config) : await agentsOptions(config);
   const screen = config.headless ? undefined : await displayFor(name, env, options.args, acting);
   try {
-    const context = await chromium.launchPersistentContext(config.profileDir, { ...options, env });
+    const context = await chromium.launchPersistentContext(config.profileDir, {
+      ...options,
+      downloadsPath,
+      env,
+    });
     if (screen) context.once("close", screen.stop);
     return context;
   } catch (cause) {

@@ -346,9 +346,9 @@ async function watchLoads(page: Page) {
   await watcher.send("Page.enable");
 }
 
-async function repaint(state: EmulationState) {
+async function repaint(session: CDPSession) {
   await withDeadline(
-    state.session.send("Page.captureScreenshot", {
+    session.send("Page.captureScreenshot", {
       format: "jpeg",
       quality: 1,
       clip: { x: 0, y: 0, width: 1, height: 1, scale: 1 },
@@ -599,7 +599,7 @@ export async function emulate(page: Page, input: EmulateInput, profile: ProfileS
     else settings.delete("network");
   }
   if (input.device !== undefined || input.viewport || input.colorScheme || input.reducedMotion)
-    await repaint(state);
+    await repaint(session);
   return { settings, reload: reloadNote(page, state) };
 }
 
@@ -619,9 +619,42 @@ export async function resetEmulation(page: Page, profile: ProfileSettings) {
   return { cleared, size: state.sizeBefore };
 }
 
+const fits = new WeakMap<Page, Size>();
+
+async function takeViewport(page: Page) {
+  const size = page.viewportSize();
+  if (!size) return;
+  await page.setViewportSize({ width: size.width + 1, height: size.height });
+  await page.setViewportSize(size);
+}
+
+export async function fitPage(page: Page, tabSession: CDPSession, size: Size | null) {
+  const state = states.get(page);
+  const { deviceScaleFactor = 0, mobile = false } = state?.metrics ?? {};
+  const session = state?.metrics ? state.session : tabSession;
+  if (size) {
+    fits.set(page, size);
+    await session.send("Emulation.setDeviceMetricsOverride", {
+      ...size,
+      deviceScaleFactor,
+      mobile,
+    });
+    return;
+  }
+  if (!fits.delete(page)) return;
+  if (state?.metrics) await applyMetrics(state);
+  else {
+    await session.send("Emulation.clearDeviceMetricsOverride");
+    await takeViewport(page);
+  }
+  await repaint(session);
+}
+
 export const emulationSession = (page: Page) => states.get(page)?.session;
 
 export function emulatedViewport(page: Page): Size | undefined {
+  const fitted = fits.get(page);
+  if (fitted) return fitted;
   const metrics = states.get(page)?.metrics;
   return metrics && { width: metrics.width, height: metrics.height };
 }

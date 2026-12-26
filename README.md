@@ -57,6 +57,10 @@ server-side Playwright scripts and background jobs, `save_pages` and `ask_pages`
 traffic, `storage`, `emulate`, `recording` to mp4, `site` for per-site notes and permissions, `handoff` when a step
 needs you, and `logs`. Bulky output goes to files; results carry paths.
 
+All sessions share the browser's cookies, except at local addresses such as `localhost:3000`: there each session has
+cookies of its own, so agents that test the same app do not sign each other out. `navigate` with `clean: true` opens a
+tab with empty cookies of its own, as a new visitor or a second user.
+
 The agent-facing guide is [`skills/pounce/SKILL.md`](skills/pounce/SKILL.md).
 
 ## Commands

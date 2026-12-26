@@ -450,8 +450,9 @@ describe("dialogs wait for the agent", () => {
   });
 
   test("run_script leaves a confirm on another session's tab to that session", async () => {
-    const other = await mcp.deps.manager.openTab("other-session");
-    await other.page.goto(`${fixture().url}/dialogs`);
+    const address = `${fixture().url}/dialogs`;
+    const other = await mcp.deps.manager.openTab("other-session", "agents", "agent", { address });
+    await other.page.goto(address);
     const result = await call("run_script", {
       code: `const theirs = tab(${JSON.stringify(other.id)}); await theirs.click("#confirm"); return await theirs.textContent("#state");`,
       timeout_ms: 3000,
@@ -509,8 +510,9 @@ describe("a dialog that opens while a call waits for the tab to draw", () => {
 
 describe("a dialog that wins the race against the draw wait", () => {
   test("leaves no warning that the tab did not draw", async () => {
-    const tab = await mcp.deps.manager.openTab("stdio");
-    await tab.page.goto(`${fixture().url}/dialogs`);
+    const address = `${fixture().url}/dialogs`;
+    const tab = await mcp.deps.manager.openTab("stdio", "agents", "agent", { address });
+    await tab.page.goto(address);
     await tab.page.evaluate(() => {
       setTimeout(() => alert("early"), 0);
     });
