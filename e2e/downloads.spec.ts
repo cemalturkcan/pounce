@@ -11,9 +11,9 @@ const chosenFolder = (config: Config) => path.join(config.dataDir, "chosen-downl
 const mcp = useMcpHarness({
   name: "downloads",
   prepare: async (config) => {
-    await mkdir(path.join(config.profileDir, "Default"), { recursive: true });
+    await mkdir(path.join(config.agentsProfileDir, "Default"), { recursive: true });
     await writeFile(
-      path.join(config.profileDir, "Default", "Preferences"),
+      path.join(config.agentsProfileDir, "Default", "Preferences"),
       JSON.stringify({ download: { default_directory: chosenFolder(config) } }),
     );
   },

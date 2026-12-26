@@ -1,8 +1,7 @@
-import type { BrowserContext, CDPSession, Frame, Locator, Page } from "playwright-core";
-import { mkdir, readFile } from "node:fs/promises";
-import { runCommand } from "../cli/process.ts";
+import { AsyncLocalStorage } from "node:async_hooks";
+import type { Browser, BrowserContext, Frame, Locator, Page } from "playwright-core";
 import type { Config, Engine } from "../config/config.ts";
-import { inSequence, sleep, TIMED_OUT, withDeadline } from "../shared/async.ts";
+import { inSequence, TIMED_OUT, withDeadline } from "../shared/async.ts";
 import { messageOf, ToolError } from "../shared/errors.ts";
 import { shownUrl } from "../shared/output.ts";
 import { recordSelector } from "../shared/call-scope.ts";
@@ -27,24 +26,18 @@ import {
   refFromEarlierPage,
   shownFramePlace,
 } from "./ref-check.ts";
+import { launchBrowser, skipInjectRoute } from "./launch.ts";
 import {
-  launchEnvironment,
-  launchOptions,
-  loadChromium,
-  sandboxLaunchError,
-  skipInjectRoute,
-} from "./launch.ts";
-import { belongsElsewhere, nextFrame, RenderKeeper } from "./foreground.ts";
-import {
-  ConsoleHookScript,
-  consoleHookMode,
-  installPasskeyHook,
-  PASSKEY_KEY,
-} from "./page-hooks.ts";
+  type BrowserName,
+  BrowserLife,
+  checkAddress,
+  guardDocuments,
+  guardPopups,
+} from "./browsers.ts";
+import { belongsElsewhere, nextFrame, ownerWindow, RenderKeeper } from "./foreground.ts";
+import { installPasskeyHook, PASSKEY_KEY } from "./page-hooks.ts";
 import { consoleCaptureSites, setConsoleCapture } from "../page/sites.ts";
-import { pageSession } from "./page-session.ts";
-import { clearStaleProfileLock } from "./profile-lock.ts";
-import { ProfileSettings } from "./profile-settings.ts";
+import { cachedSessions, pageSession } from "./page-session.ts";
 import {
   movedTo,
   ORPHANED_OWNER,
@@ -70,16 +63,13 @@ const BEHIND_MARKER = "about:blank#web-agent-behind-";
 
 export const DRAW_WAIT_MS = 1000;
 
-function ownCgroup() {
-  return readFile("/proc/self/cgroup", "utf8").catch(() => "");
-}
-
 export class BrowserManager {
   readonly config: Config;
-  readonly profile = new ProfileSettings();
-  private contextPromise?: Promise<BrowserContext>;
-  private browserSession?: Promise<CDPSession>;
-  private context?: BrowserContext;
+  private readonly lives: Record<BrowserName, BrowserLife>;
+  private readonly active = new AsyncLocalStorage<BrowserLife>();
+  private readonly browserCDPSession = cachedSessions((browser: Browser) =>
+    browser.newBrowserCDPSession(),
+  );
   private readonly tabs = new Map<string, Tab>();
   private readonly endedOwners = new Map<string, () => void>();
   private readonly workingOwners = new Map<string, number>();
@@ -88,21 +78,19 @@ export class BrowserManager {
   private readonly openedPopups: { at: number; openerId: string; page: Page }[] = [];
   private readonly openedTargets: { at: number; openerTargetId: string; targetId: string }[] = [];
   private readonly openingBehind = new Map<string, (tab: Tab) => void>();
-  private behindOpens = 0;
   private readonly ids: TabCounter;
-  private browserVersion?: string;
   private closing: Promise<unknown> = Promise.resolve();
-  private launches = 0;
   private shuttingDown = false;
-  private readonly host: TabHost;
+  private readonly host: Omit<TabHost, "config" | "profile">;
   private readonly rendering = new RenderKeeper();
-  private readonly consoleHook: ConsoleHookScript;
 
   constructor(config: Config) {
     this.config = config;
+    this.lives = {
+      agents: new BrowserLife("agents", config),
+      owner: new BrowserLife("owner", config),
+    };
     this.host = {
-      config,
-      profile: this.profile,
       allTabs: () => this.listTabs(),
       pageChanged: () => this.history.changed(),
       closed: (tab) => this.onClose(tab),
@@ -119,7 +107,6 @@ export class BrowserManager {
         return opening ? "opening" : undefined;
       },
     };
-    this.consoleHook = new ConsoleHookScript(consoleHookMode(config));
     this.ids = new TabCounter(config.dataDir);
     this.history = new TabHistory(config.dataDir, () =>
       this.listTabs().map((tab) => ({ id: tab.id, url: tab.page.url(), title: tab.title })),
@@ -129,57 +116,83 @@ export class BrowserManager {
     }, ORPHAN_SWEEP_MS).unref();
   }
 
+  get ownerContext() {
+    return this.lives.owner.context;
+  }
+
+  get profile() {
+    return (this.active.getStore() ?? this.lives.agents).profile;
+  }
+
+  inBrowser<T>(tab: Tab | undefined, work: () => T) {
+    return this.active.run(this.lives[tab?.browser ?? "agents"], work);
+  }
+
   async consoleSites() {
-    return this.running ? this.consoleHook.sites : consoleCaptureSites(this.config.sitesDir);
+    const live = this.liveBrowser();
+    return live ? live.consoleHook.sites : consoleCaptureSites(this.config.sitesDir);
   }
 
   async setConsoleCapture(host: string, on: boolean) {
     const site = await setConsoleCapture(this.config.sitesDir, host, on);
-    await this.consoleHook.choose(() => consoleCaptureSites(this.config.sitesDir));
+    await Promise.all(
+      Object.values(this.lives).map((life) =>
+        life.consoleHook.choose(() => consoleCaptureSites(this.config.sitesDir)),
+      ),
+    );
     return site;
   }
 
+  private liveBrowser() {
+    return Object.values(this.lives).find((life) => life.context);
+  }
+
   get running() {
-    return this.context !== undefined;
+    return this.liveBrowser() !== undefined;
   }
 
   get version() {
-    return this.browserVersion;
+    return this.liveBrowser()?.context?.browser()?.version();
   }
 
-  ensureContext() {
-    this.contextPromise ??= this.launchLogged();
-    return this.contextPromise;
+  async ensureContext(name: BrowserName = this.active.getStore()?.name ?? "agents") {
+    const life = this.lives[name];
+    life.checkWindow();
+    life.starting ??= this.launchLogged(life);
+    return life.starting;
   }
 
-  private async launchLogged() {
+  private async launchLogged(life: BrowserLife) {
     const startedAt = Date.now();
+    const { config, name } = life;
     this.shuttingDown = false;
-    if (this.launches > 0) logEvent("browser_relaunch", { launches: this.launches });
+    if (life.launches > 0) logEvent("browser_relaunch", { browser: name, launches: life.launches });
+    let context: BrowserContext | undefined;
     try {
-      const context = await this.launch();
-      this.launches += 1;
+      context = await launchBrowser(life);
+      await this.prepare(context, life);
+      life.context = context;
+      context.on("close", () => this.reset(life));
+      life.launches += 1;
       logEvent("browser_launch", {
-        chrome: this.browserVersion,
-        engine: this.config.engine,
-        headless: this.config.headless,
+        browser: name,
+        chrome: context.browser()?.version(),
+        engine: config.engine,
+        headless: config.headless,
         ms: Date.now() - startedAt,
-        tabs: this.tabs.size,
+        tabs: context.pages().length,
       });
       return context;
     } catch (error) {
-      this.contextPromise = undefined;
+      await context?.close().catch(() => undefined);
+      life.starting = undefined;
       logEvent(
         "browser_launch_failed",
         {
-          engine: this.config.engine,
+          browser: name,
+          engine: config.engine,
           ms: Date.now() - startedAt,
-          error:
-            error instanceof Error
-              ? error.message.split("\n").slice(0, 3).join("\n")
-              : String(error),
-          stack:
-            error instanceof Error ? error.stack?.split("\n").slice(0, 12).join("\n") : undefined,
+          error: messageOf(error).split("\n").slice(0, 3).join("\n"),
         },
         "error",
       );
@@ -187,41 +200,38 @@ export class BrowserManager {
     }
   }
 
-  private async launch() {
-    const { config } = this;
-    await mkdir(config.profileDir, { recursive: true });
-    const chromium = await loadChromium(config.engine);
-    const lock = await clearStaleProfileLock(config.profileDir);
-    if (lock === "cleared")
-      logEvent("profile_lock_cleared", { profileDir: config.profileDir }, "warn");
-    if (lock === "in-use")
-      logEvent("profile_lock_in_use", { profileDir: config.profileDir }, "warn");
-    const context = await chromium
-      .launchPersistentContext(config.profileDir, {
-        ...launchOptions(config),
-        env: await launchEnvironment(process.env, runCommand, await ownCgroup()),
-      })
-      .catch((cause: unknown) => {
-        throw sandboxLaunchError(cause, config.chromeSandbox) ?? cause;
-      });
-
+  private async prepare(context: BrowserContext, life: BrowserLife) {
+    const { config } = life;
     context.setDefaultTimeout(ACTION_TIMEOUT_MS);
     context.setDefaultNavigationTimeout(NAVIGATION_TIMEOUT_MS);
     if (config.engine === "patchright") skipInjectRoute(context);
-    await this.consoleHook.apply(context, await consoleCaptureSites(config.sitesDir));
+    await life.consoleHook.apply(context, await consoleCaptureSites(config.sitesDir));
     await context.addInitScript(installPasskeyHook, PASSKEY_KEY);
-    await this.profile.apply(context);
-
-    this.context = context;
-    this.browserVersion = context.browser()?.version();
-    context.on("close", () => this.reset());
-    context.on("page", (page) => this.adopt(page));
-    watchDialogs(context, (page) => this.adopt(page));
-    for (const page of context.pages()) this.adopt(page);
+    await life.profile.apply(context);
+    if (life.name === "owner") {
+      const browser = context.browser();
+      if (!browser) throw new ToolError("The owner's browser ended.");
+      await guardPopups(context);
+      const { keeper, windowId } = await ownerWindow(
+        context,
+        await this.browserCDPSession(browser),
+      );
+      life.windowId = windowId;
+      keeper.on("close", () => {
+        life.windowClosed = true;
+      });
+      context.on("page", (page) => {
+        if (this.openingBehind.has(page.url())) this.adopt(page, life);
+      });
+      watchDialogs(context, (page) => this.byPage.get(page));
+    } else {
+      context.on("page", (page) => this.adopt(page, life));
+      watchDialogs(context, (page) => this.adopt(page, life));
+      for (const page of context.pages()) this.adopt(page, life);
+    }
     await this.watchOpenedTargets(context).catch((cause: unknown) =>
       logEvent("target_watch_failed", { error: messageOf(cause) }, "warn"),
     );
-    return context;
   }
 
   private async watchOpenedTargets(context: BrowserContext) {
@@ -243,22 +253,23 @@ export class BrowserManager {
     await session.send("Target.setDiscoverTargets", { discover: true });
   }
 
-  private reset() {
-    this.browserSession = undefined;
-    this.consoleHook.forget();
-    if (this.shuttingDown) logEvent("browser_closed", { reason: "shutdown" });
-    else logEvent("browser_closed", { reason: "unexpected", tabs: this.tabs.size }, "warn");
-    this.context = undefined;
-    this.contextPromise = undefined;
-    for (const tab of this.tabs.values())
-      this.history.closed(
-        { id: tab.id, url: tab.page.url(), title: tab.title },
-        this.shuttingDown ? "restart" : "closed-outside",
+  private reset(life: BrowserLife) {
+    life.consoleHook.forget();
+    if (this.shuttingDown) logEvent("browser_closed", { browser: life.name, reason: "shutdown" });
+    else
+      logEvent(
+        "browser_closed",
+        { browser: life.name, reason: "unexpected", tabs: this.tabs.size },
+        "warn",
       );
-    this.tabs.clear();
+    life.context = undefined;
+    life.starting = undefined;
+    life.windowId = undefined;
+    if (life.name === "owner") life.windowClosed = !this.shuttingDown;
+    for (const tab of this.tabs.values()) if (tab.browser === life.name) this.onClose(tab);
   }
 
-  private adopt(page: Page) {
+  private adopt(page: Page, life: BrowserLife) {
     const existing = this.byPage.get(page);
     if (existing) return existing;
 
@@ -270,6 +281,7 @@ export class BrowserManager {
       })
       .catch(() => undefined);
     const tab: Tab = {
+      browser: life.name,
       id: this.ids.next(),
       page,
       session,
@@ -301,7 +313,13 @@ export class BrowserManager {
     };
     this.tabs.set(tab.id, tab);
     this.byPage.set(page, tab);
-    watchTab(tab, this.host);
+    watchTab(tab, { ...this.host, profile: life.profile, config: life.config });
+    if (life.name === "owner")
+      page.on("popup", (popup) => {
+        const child = this.adopt(popup, life);
+        child.owner = tab.owner;
+        void this.protectOwnerTab(child).catch(() => popup.close().catch(() => undefined));
+      });
     const url = page.url();
     if (url.startsWith(BEHIND_MARKER)) {
       const opened = this.openingBehind.get(url);
@@ -313,7 +331,6 @@ export class BrowserManager {
       return tab;
     }
 
-    const openedAt = Date.now();
     const running = new Map(
       [...this.tabs.values()].map((candidate) => [candidate, [...candidate.actions]]),
     );
@@ -323,24 +340,57 @@ export class BrowserManager {
         const parent = opener ? this.byPage.get(opener) : undefined;
         if (parent && tab.owner === UNCLAIMED_OWNER) tab.owner = parent.owner;
         if (!parent) return;
-        tab.openerId = parent.id;
-        pushBounded(this.openedPopups, { at: tab.createdAt, openerId: parent.id, page }, 20);
-        if (parent.browse) tab.browse = parent.browse;
-        if (parent.unattended) tab.unattended = parent.unattended;
-        const during = runningActions(parent.id, running.get(parent) ?? []);
-        pushEvent(
-          parent,
-          `opened new tab ${tab.id} from ${parent.id} (${shownUrl(parent.page.url())}), ${during}`,
-          { at: openedAt, stamped: true },
-        );
+        this.popupOpened(tab, parent, runningActions(parent.id, running.get(parent) ?? []));
       })
       .catch(() => undefined);
 
     return tab;
   }
 
+  private popupOpened(tab: Tab, parent: Tab, during: string) {
+    tab.openerId = parent.id;
+    pushBounded(this.openedPopups, { at: tab.createdAt, openerId: parent.id, page: tab.page }, 20);
+    if (parent.browse) tab.browse = parent.browse;
+    if (parent.unattended) tab.unattended = parent.unattended;
+    pushEvent(
+      parent,
+      `opened new tab ${tab.id} from ${parent.id} (${shownUrl(parent.page.url())}), ${during}`,
+      { at: tab.createdAt, stamped: true },
+    );
+  }
+
+  private async protectOwnerTab(tab: Tab) {
+    await guardDocuments(await tab.session, (url) => {
+      const end = this.beginWork(tab.owner);
+      const done = this.backgroundPopup(tab, url)
+        .catch((cause: unknown) => pushEvent(tab, messageOf(cause)))
+        .finally(end);
+      const check = {
+        done,
+        finish: () => {
+          tab.popupChecks.delete(check);
+        },
+      };
+      tab.popupChecks.add(check);
+      void done.finally(check.finish);
+    });
+  }
+
+  private async backgroundPopup(parent: Tab, url: string) {
+    const during = runningActions(parent.id, parent.actions);
+    await checkAddress("owner", url);
+    if (parent.page.isClosed()) return;
+    const child = await this.openTab(parent.owner, "owner");
+    if (parent.page.isClosed()) {
+      await this.closeTab(child.id);
+      return;
+    }
+    this.popupOpened(child, parent, during);
+    await child.page.goto(url, { waitUntil: "commit" });
+  }
+
   private onClose(tab: Tab) {
-    this.tabs.delete(tab.id);
+    if (!this.tabs.delete(tab.id)) return;
     for (const check of tab.popupChecks) check.finish(false);
     if (!tab.closingByTool && !this.shuttingDown)
       logEvent("tab_closed_outside", { tab: tab.id, owner: tab.owner, url: tab.page.url() });
@@ -442,7 +492,9 @@ export class BrowserManager {
     const tab = this.tabs.get(id.trim());
     if (tab && !tab.page.isClosed()) return tab;
     const open = this.listTabs()
-      .map((candidate) => `${candidate.id} (${shownUrl(candidate.page.url())})`)
+      .map(
+        (candidate) => `${candidate.id} [${candidate.browser}] (${shownUrl(candidate.page.url())})`,
+      )
       .join(", ");
     throw new ToolError(
       describeMissingTab(id.trim(), this.history.find(id.trim())),
@@ -454,12 +506,18 @@ export class BrowserManager {
     return this.byPage.get(candidate);
   }
 
-  async openTab(owner: string) {
+  async openTab(owner: string, browser: BrowserName = "agents") {
     const endWork = this.beginWork(owner);
     try {
-      const context = await this.ensureContext();
-      const blank = await this.claimBlankTab(this.listTabs(), owner);
-      const tab = blank ?? (await this.openBehind(context, owner));
+      const context = await this.ensureContext(browser);
+      const blank =
+        browser === "agents"
+          ? await this.claimBlankTab(
+              this.listTabs().filter((tab) => tab.page.context() === context),
+              owner,
+            )
+          : undefined;
+      const tab = blank ?? (await this.openBehind(context, owner, browser));
       tab.owner = owner;
       tab.lastSeenUrl = undefined;
       return tab;
@@ -468,41 +526,49 @@ export class BrowserManager {
     }
   }
 
-  private async openBehind(context: BrowserContext, owner: string) {
+  private async openBehind(context: BrowserContext, owner: string, name: BrowserName) {
+    const life = this.lives[name];
+    life.checkWindow();
     const browser = context.browser();
     if (!browser) {
-      const tab = this.adopt(await context.newPage());
+      if (name === "owner") throw new ToolError("The owner's browser ended.");
+      const tab = this.adopt(await context.newPage(), life);
       tab.owner = owner;
       return tab;
     }
-    this.behindOpens += 1;
-    const marker = `${BEHIND_MARKER}${this.behindOpens}`;
+    const marker = `${BEHIND_MARKER}${crypto.randomUUID()}`;
     const adopted = new Promise<Tab>((resolve) => this.openingBehind.set(marker, resolve));
     try {
-      await (
-        await this.browserCDPSession(browser)
-      ).send("Target.createTarget", { url: marker, background: true });
+      const session = await this.browserCDPSession(browser);
+      const { targetId } = await session.send("Target.createTarget", {
+        url: marker,
+        background: true,
+        focus: false,
+      });
       const tab = await withDeadline(adopted, ACTION_TIMEOUT_MS);
       if (tab === TIMED_OUT)
         throw new ToolError(
           `The new tab did not open within ${ACTION_TIMEOUT_MS / 1000} s.`,
           "Try again; tabs shows the tabs that are open.",
         );
+      if (name === "owner") {
+        try {
+          life.checkWindow();
+          const { windowId } = await session.send("Browser.getWindowForTarget", { targetId });
+          if (life.windowId !== windowId)
+            throw new ToolError("The tab did not open in the agents' window.");
+          await this.protectOwnerTab(tab);
+        } catch (cause) {
+          await tab.page.close().catch(() => undefined);
+          throw cause;
+        }
+      }
       tab.owner = owner;
       await tab.page.evaluate(() => history.replaceState(null, "", "about:blank"));
       return tab;
     } finally {
       this.openingBehind.delete(marker);
     }
-  }
-
-  private browserCDPSession(browser: NonNullable<ReturnType<BrowserContext["browser"]>>) {
-    const session = this.browserSession ?? browser.newBrowserCDPSession();
-    this.browserSession = session;
-    session.catch(() => {
-      if (this.browserSession === session) this.browserSession = undefined;
-    });
-    return session;
   }
 
   private async claimBlankTab(candidates: Tab[], owner: string): Promise<Tab | undefined> {
@@ -519,19 +585,20 @@ export class BrowserManager {
   }
 
   async openForUser(url: string | undefined) {
-    if (this.contextPromise) {
-      await this.contextPromise;
+    if (this.lives.agents.starting) {
+      await this.lives.agents.starting;
       return { launched: false, running: true };
     }
-    const context = await this.ensureContext();
+    const context = await this.ensureContext("agents");
     const blank = this.listTabs().find(
       (tab) =>
+        tab.browser === "agents" &&
         tab.owner === UNCLAIMED_OWNER &&
         !tab.openingForUser &&
         !tab.page.isClosed() &&
         tab.page.url() === "about:blank",
     );
-    const tab = blank ?? this.adopt(await context.newPage());
+    const tab = blank ?? this.adopt(await context.newPage(), this.lives.agents);
     const target = url ?? "chrome://newtab/";
     tab.openingForUser = true;
     let error: string | undefined;
@@ -555,9 +622,9 @@ export class BrowserManager {
 
   private async closeNow(id: string, runBeforeUnload: boolean) {
     const tab = this.getTab(id);
-    const context = await this.ensureContext();
+    const context = tab.page.context();
     const open = context.pages().filter((page) => !page.isClosed());
-    if (open.length <= 1 || open.every((page) => page === tab.page)) await this.openKeeper(context);
+    if (tab.browser === "agents" && open.length <= 1) await this.openKeeper(context);
     tab.closingByTool = true;
     if (runBeforeUnload && !tab.dialog && (await this.closeAskingPage(tab)) === "kept") {
       tab.closingByTool = false;
@@ -577,10 +644,10 @@ export class BrowserManager {
 
   private async openKeeper(context: BrowserContext) {
     try {
-      await this.openBehind(context, UNCLAIMED_OWNER);
+      await this.openBehind(context, UNCLAIMED_OWNER, "agents");
     } catch (cause) {
       logEvent("keeper_tab_behind_failed", { error: messageOf(cause) }, "warn");
-      this.adopt(await context.newPage());
+      this.adopt(await context.newPage(), this.lives.agents);
     }
   }
 
@@ -813,11 +880,17 @@ export class BrowserManager {
   }
 
   async shutdown() {
-    const context = this.context;
-    if (!context) return;
     this.shuttingDown = true;
     this.history.flush();
-    await Promise.race([context.close().catch(() => undefined), sleep(SHUTDOWN_TIMEOUT_MS)]);
+    await Promise.all(
+      Object.values(this.lives).map(async (life) => {
+        if (!life.starting) return;
+        await withDeadline(
+          life.starting.then((context) => context.close()).catch(() => undefined),
+          SHUTDOWN_TIMEOUT_MS,
+        );
+      }),
+    );
     this.history.flush();
   }
 }

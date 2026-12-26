@@ -337,7 +337,7 @@ export async function startDaemon(
     endpoint: config.endpoint,
     port: config.port,
     dataDir: config.dataDir,
-    profileDir: config.profileDir,
+    profileDir: config.agentsProfileDir,
     startedAt: new Date().toISOString(),
     version: config.serverVersion,
   };

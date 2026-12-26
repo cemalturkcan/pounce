@@ -1,4 +1,4 @@
-import type { CDPSession, Page } from "playwright-core";
+import type { BrowserContext, CDPSession, Page } from "playwright-core";
 import { logEvent } from "../log/logger.ts";
 import { TIMED_OUT, withDeadline } from "../shared/async.ts";
 import { messageOf } from "../shared/errors.ts";
@@ -146,4 +146,22 @@ export async function nextFrame(session: CDPSession) {
     contextId: executionContextId,
     awaitPromise: true,
   });
+}
+
+export async function ownerWindow(context: BrowserContext, session: CDPSession) {
+  const marker = "about:blank#" + crypto.randomUUID();
+  const opened = context.waitForEvent("page", (page) => page.url() === marker);
+  const [keeper, { targetId }] = await Promise.all([
+    opened,
+    session.send("Target.createTarget", {
+      url: marker,
+      newWindow: true,
+      windowState: "minimized",
+      background: true,
+      focus: false,
+    }),
+  ]);
+  const { windowId } = await session.send("Browser.getWindowForTarget", { targetId });
+  await session.send("Browser.setWindowBounds", { windowId, bounds: { windowState: "minimized" } });
+  return { keeper, windowId };
 }

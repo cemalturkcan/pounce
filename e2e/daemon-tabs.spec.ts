@@ -55,6 +55,30 @@ afterAll(async () => {
   await rm(workDir, { recursive: true, force: true });
 });
 
+test("agents keep a sign-in across jobs and a daemon restart", async () => {
+  const dataDir = path.join(workDir, "persistent-login");
+  const address = fixture.url.replace("127.0.0.1", "192.0.2.10");
+  const settings = {
+    WEB_AGENT_DEFAULT_LAUNCH_ARGS: "--host-resolver-rules=MAP 192.0.2.10 127.0.0.1",
+  };
+  const first = await startDaemon(dataDir, settings);
+  const before = await connect(first);
+  const tab = openedId(await ok(before, "navigate", { browser: "agents", url: address }));
+  await ok(before, "evaluate", {
+    tab,
+    expression: "document.cookie='session=active; Max-Age=3600'",
+  });
+  await ok(before, "close_session_tabs");
+  await stopDaemon(first);
+  const next = await startDaemon(dataDir, settings);
+  const after = await connect(next);
+  const later = openedId(await ok(after, "navigate", { browser: "agents", url: address }));
+  expect(await ok(after, "evaluate", { tab: later, expression: "document.cookie" })).toContain(
+    "session=active",
+  );
+  await stopDaemon(next);
+});
+
 test("a tab id from before a daemon restart is not open afterwards and never names another page", async () => {
   const dataDir = path.join(workDir, "restart");
   const first = await startDaemon(dataDir);
@@ -228,8 +252,13 @@ test("POST /open launches Chrome with exactly one user-owned page at the URL, th
   expect(cold.json?.url).toBe(url);
 
   const client = await connect(daemon);
-  const listed = tabLines(await ok(client, "tabs"));
-  expect(listed).toStrictEqual([`${cold.json?.tab} [unclaimed] ${url} "Fixture Article"`]);
+  const state = await call(client, "tabs");
+  const registry = jsonObject.parse(
+    await Bun.file(path.join(workDir, "open", "daemon.json")).json(),
+  );
+  expect(registry.profileDir).toBe(z.string().parse(state.structured?.profile));
+  const listed = tabLines(state.text);
+  expect(listed).toStrictEqual([`${cold.json?.tab} [unclaimed] ${url} "Fixture Article" [agents]`]);
 
   const warm = await postOpen(daemon.port, JSON.stringify({ url: `${fixture.url}/doc` }));
   expect(warm.status).toBe(200);

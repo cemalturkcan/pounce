@@ -665,6 +665,13 @@ export function registerNetworkTools(server: McpServer, deps: ToolDeps) {
             "Change the mode, or leave the field out.",
           );
       }
+      if (
+        tab.browser === "owner" &&
+        (input.mode === "mock" || input.mode === "patch_response" || input.rewrite_url)
+      )
+        throw new ToolError(
+          "Use the agents' browser for mock pages and response or URL replacements.",
+        );
       const rule = await addRule(tab, {
         url: input.url,
         regex: input.regex ?? false,

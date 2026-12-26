@@ -948,6 +948,7 @@ describe("structured results", () => {
     const listed = await call("tabs");
     expect(listed.structured?.tabs).toContainEqual({
       id,
+      browser: "agents",
       ownership: "yours",
       url: `${fixture().url}/article`,
       title: "Fixture Article",
@@ -1116,7 +1117,7 @@ describe("structured results", () => {
 
   test("tabs keeps the browser status in its text content", async () => {
     const listed = await call("tabs");
-    expect(listed.text).toContain(`Profile: ${mcp.deps.manager.config.profileDir}`);
+    expect(listed.text).toContain(`Profile: ${mcp.deps.manager.config.agentsProfileDir}`);
   });
 
   test("run_script's structured text points to the logs field instead of repeating the log lines", async () => {
@@ -1192,7 +1193,7 @@ describe("facts as structured fields", () => {
   });
 
   test("tabs returns the profile folder", async () => {
-    expect((await call("tabs")).structured?.profile).toBe(mcp.deps.manager.config.profileDir);
+    expect((await call("tabs")).structured?.profile).toBe(mcp.deps.manager.config.agentsProfileDir);
   });
 
   test("tabs returns the cookie banner setting", async () => {

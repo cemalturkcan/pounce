@@ -99,6 +99,12 @@ A tab:
 | `secret`           | it is [closed for every tool](#a-secret-tab)                                                                                            |
 | `holder`           | `null` while the agents have it; `state` `taking` while the running action still ends; `state` `held` with `hold` once the owner has it |
 
+- **Filled:** MCP `navigate` selects `browser` when opening a tab. Omission means `agents`; an existing tab keeps its browser.
+  The owner's browser accepts public HTTP(S) pages only. The caller must identify a public page made by agents or for
+  tests with `self_made: true`; a public URL alone does not say who made it. Local addresses and non-web URLs are
+  refused independently of that field. Only `owner_open` bypasses this rule. Closing the agents' window from outside
+  stops further agent opens there until the server restarts. A page's new-window links and `window.open` requests in the
+  owner's browser open background tabs, never activate a desktop window; as with `noopener`, the page gets no window handle.
 - **Which tabs.** Those a session opened, and those their pages opened. A tab of the owner is never named, and neither is one
   that a page opened without a known opener.
 - **A tab a page opened** has the session, the holder, `kept` and `secret` of its opener from the start. One that is held

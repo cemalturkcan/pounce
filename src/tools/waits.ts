@@ -238,7 +238,7 @@ export function registerWaitTools(server: McpServer, deps: ToolDeps) {
       const condition = handoffCondition(input);
       const tab = manager.getTab(input.tab);
       const timeout = input.timeout_ms ?? 300_000;
-      await tab.page.bringToFront().catch(() => undefined);
+      if (tab.browser === "agents") await tab.page.bringToFront().catch(() => undefined);
       const notified = deps.notify(
         "The browser agent needs you",
         `${input.message} (tab ${tab.id})`,

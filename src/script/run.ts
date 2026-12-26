@@ -1,5 +1,6 @@
 import type { Locator, Page } from "playwright-core";
 import { type BrowserManager, DRAW_WAIT_MS } from "../browser/manager.ts";
+import { BROWSERS, checkAddress } from "../browser/browsers.ts";
 import { recordedSelectors } from "../shared/call-scope.ts";
 import { logEvent } from "../log/logger.ts";
 import { describeError, describeScriptMessage, messageOf, ToolError } from "../shared/errors.ts";
@@ -13,7 +14,7 @@ import type { ScriptWatch, Tab } from "../browser/tab.ts";
 import type { AskAdapterSource } from "../ask/adapter-source.ts";
 import { CheckedRefs, type GivenRefs } from "./checked-refs.ts";
 import { mainWorldMember } from "./main-world.ts";
-import { ScriptHost, type ScriptOutcome, ThrownByScript } from "./host.ts";
+import { callMember, ScriptHost, type ScriptOutcome, ThrownByScript } from "./host.ts";
 import { z } from "zod";
 import { isText, scriptFrames, wireError } from "./wire.ts";
 import { dialogStatus } from "../browser/dialogs.ts";
@@ -94,7 +95,7 @@ export async function runScript(
 ): Promise<ScriptResult> {
   const { manager, store, secrets, redactor } = deps;
   const refs = new CheckedRefs(manager, options.given ?? manager.givenRefs());
-  const context = await manager.ensureContext();
+  const context = tab?.page.context() ?? (await manager.ensureContext("agents"));
   const logs: string[] = [];
   const opened = new Set<Tab>();
   const driven = new Set<Tab>();
@@ -156,8 +157,10 @@ export async function runScript(
   const scope = {
     tab: (id: string) => drive(manager.getTab(id)).page,
     tabId: (page: Page) => manager.tabOf(page)?.id,
-    openTab: async (url?: string) => {
-      const created = drive(await manager.openTab(owner));
+    openTab: async (url?: string, choice = "agents") => {
+      const browser = z.enum(BROWSERS).parse(choice);
+      await checkAddress(browser, url ?? "about:blank");
+      const created = drive(await manager.openTab(owner, browser));
       opened.add(created);
       if (url) await created.page.goto(url, { waitUntil: "domcontentloaded" });
       if (!(await manager.untilDrawn(created)))
@@ -244,6 +247,42 @@ export async function runScript(
         if (reached) void keepIfScripts(reached, method);
       },
       replacement: (object, method) => {
+        const ownerContext = manager.ownerContext;
+        if (object === ownerContext) {
+          if (method === "pages")
+            return () => ownerContext.pages().filter((page) => manager.tabOf(page));
+          if (
+            [
+              "newPage",
+              "browser",
+              "newCDPSession",
+              "close",
+              "grantPermissions",
+              "clearPermissions",
+              "route",
+              "unroute",
+              "unrouteAll",
+              "routeFromHAR",
+            ].includes(method)
+          )
+            return () => {
+              throw new ToolError(
+                "Use the agents' browser for browser-wide actions, or openTab(url, 'owner') for another account page.",
+              );
+            };
+        }
+        const ownerTab = manager.tabOf(object);
+        if (ownerTab?.browser === "owner") {
+          if (["setContent", "bringToFront", "route", "routeFromHAR"].includes(method))
+            return () => {
+              throw new ToolError("Use the agents' browser for this action.");
+            };
+          if (method === "goto")
+            return async (...args: unknown[]) => {
+              await checkAddress("owner", z.string().parse(args[0]));
+              return callMember(ownerTab.page, method, args);
+            };
+        }
         const checked = refs.replacement(object, method);
         if (checked) return checked;
         const main =

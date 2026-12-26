@@ -19,7 +19,7 @@ beforeAll(async () => {
     delete process.env[key];
   }
   dataDir = await mkdtemp(path.join(tmpdir(), "web-agent-lock-e2e-"));
-  const profileDir = path.join(dataDir, "profile");
+  const profileDir = path.join(dataDir, "agents-profile");
   await mkdir(profileDir);
   await symlink(`old-${hostname()}-${process.pid}`, path.join(profileDir, "SingletonLock"));
   manager = new BrowserManager(
@@ -50,7 +50,7 @@ test("launch proceeds when the profile has a lock written by another host", asyn
 });
 
 test("a lock held by the running Chrome of the profile is kept", async () => {
-  const profileDir = manager.config.profileDir;
+  const profileDir = manager.config.agentsProfileDir;
   expect(await clearStaleProfileLock(profileDir)).toBe("in-use");
   expect((await lstat(path.join(profileDir, "SingletonLock"))).isSymbolicLink()).toBe(true);
 });

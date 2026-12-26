@@ -280,7 +280,9 @@ export function defineTool<
               `Note: ${tab.id} had not drawn a frame within ${DRAW_WAIT_MS / 1000} s when this call started, so the page may have missed it; if the result shows no effect, try again.`,
             );
           signal.throwIfAborted();
-          return inCallScope(scope, () => spec.handler(input, owner, signal, { requestId }));
+          return deps.manager.inBrowser(tab, () =>
+            inCallScope(scope, () => spec.handler(input, owner, signal, { requestId })),
+          );
         });
         const output =
           tab && spec.racesDialogs !== false

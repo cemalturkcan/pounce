@@ -32,6 +32,7 @@ export type Config = {
   endpoint: string;
   dataDir: string;
   profileDir: string;
+  agentsProfileDir: string;
   outputDir: string;
   homeDir: string;
   userDirsFile: string;
@@ -206,6 +207,7 @@ function buildConfig(source: NodeJS.ProcessEnv): LoadedConfig {
     port,
     endpoint: `http://127.0.0.1:${port}/mcp`,
     dataDir,
+    agentsProfileDir: path.join(dataDir, "agents-profile"),
     profileDir: env.WEB_AGENT_CHROME_USER_DATA_DIR ?? path.join(dataDir, "profile"),
     outputDir: env.WEB_AGENT_OUTPUT_DIR ?? path.join(dataDir, "output"),
     homeDir: home,

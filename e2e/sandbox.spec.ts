@@ -45,7 +45,7 @@ afterAll(async () => {
 test.skipIf(!isLinux)("Chrome is launched with its sandbox enabled", async () => {
   const result = await mcp.call("navigate", { url: "about:blank" });
   expect(result.isError).not.toBe(true);
-  const browsers = await browserCommandLines(mcp.config.profileDir);
+  const browsers = await browserCommandLines(mcp.config.agentsProfileDir);
   expect(browsers.length).toBe(1);
   expect(browsers[0]!).not.toContain("--no-sandbox");
 });
@@ -55,7 +55,7 @@ test.skipIf(!isLinux)(
   async () => {
     const result = await mcp.call("navigate", { url: "about:blank" });
     expect(result.isError).not.toBe(true);
-    const browsers = await browserCommandLines(mcp.config.profileDir);
+    const browsers = await browserCommandLines(mcp.config.agentsProfileDir);
     expect(browsers.length).toBe(1);
     expect(browsers[0]!).toContain("--test-type");
   },

@@ -1,6 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { Response } from "playwright-core";
 import { z } from "zod";
+import { BROWSERS, type BrowserName, checkAddress } from "../browser/browsers.ts";
 import { type BrowserManager } from "../browser/manager.ts";
 import type { AutoConsent } from "../config/config.ts";
 import { emptyErrorResponse, noContentResponse, settleErrorPage } from "../page/body.ts";
@@ -72,6 +73,8 @@ const CONSENT_HANDLING = {
 } as const satisfies Record<AutoConsent, string>;
 
 type NavigateInput = {
+  browser?: BrowserName;
+  self_made?: boolean;
   tab?: string;
   url: string;
   wait_until?: "commit" | "domcontentloaded" | "load";
@@ -162,6 +165,7 @@ async function leaveGuarded(tab: Tab, force: boolean, navigation: () => Promise<
 async function pageData(tab: Tab, navigated: Navigated) {
   return {
     tab: tab.id,
+    browser: tab.browser,
     url: shownUrl(tab.page.url()),
     title: tab.dialog ? undefined : await pageTitle(tab.page),
     status: navigated.status,
@@ -179,7 +183,7 @@ export function registerTabTools(server: McpServer, deps: ToolDeps) {
       : "Browser not started yet; it launches on the first navigate.";
     const lines = [
       status,
-      `Profile: ${config.profileDir}`,
+      `Profile: ${config.agentsProfileDir}`,
       `Output files: ${store.root} (${RETENTION_NOTE})`,
       `Cookie banners: ${CONSENT_HANDLING[config.autoConsent]} on your own tabs after a page loads.`,
       `Secret store: ${secrets.backend}`,
@@ -197,7 +201,7 @@ export function registerTabTools(server: McpServer, deps: ToolDeps) {
         headless: config.headless,
         version: manager.running ? manager.version : undefined,
       },
-      profile: config.profileDir,
+      profile: config.agentsProfileDir,
       cookieBanners: config.autoConsent,
       secretStore: secrets.backend,
       askAdapter: deps.ask.label,
@@ -221,6 +225,7 @@ export function registerTabTools(server: McpServer, deps: ToolDeps) {
         const title = tab.dialog ? undefined : await pageTitle(tab.page);
         return {
           id: tab.id,
+          browser: tab.browser,
           ownership: tabOwnership(tab, owner),
           url: shownUrl(tab.page.url()),
           title,
@@ -249,7 +254,7 @@ export function registerTabTools(server: McpServer, deps: ToolDeps) {
         : tab.unresponsive
           ? "(unresponsive)"
           : JSON.stringify(tab.title);
-      return `${tab.id} [${tab.ownership}] ${tab.url} ${state}`;
+      return `${tab.id} [${tab.ownership}] ${tab.url} ${state} [${tab.browser}]`;
     });
     return {
       serverLines: lines,
@@ -301,6 +306,7 @@ export function registerTabTools(server: McpServer, deps: ToolDeps) {
       tabs: z.array(
         z.object({
           id: z.string(),
+          browser: z.enum(BROWSERS),
           ownership: z.enum(TAB_OWNERSHIPS),
           url: z.string(),
           title: z.string().optional(),
@@ -482,7 +488,9 @@ export function registerTabTools(server: McpServer, deps: ToolDeps) {
         "force needs a tab.",
         "force leaves a page with unsaved changes in a tab you have; a new tab has none, so leave it out.",
       );
-    const tab = await manager.openTab(owner);
+    const browser = input.browser ?? "agents";
+    await checkAddress(browser, normalizeUrl(input.url), input.self_made);
+    const tab = await manager.openTab(owner, browser);
     const endAction = manager.beginAction(tab, "navigate", owner);
     try {
       const opened = await raceDialog(tab, openIn(tab, input), (dialog) => {
@@ -499,6 +507,10 @@ export function registerTabTools(server: McpServer, deps: ToolDeps) {
   }
 
   async function navigateIn(tab: Tab, input: NavigateInput, owner: string): Promise<Navigated> {
+    if (input.browser && input.browser !== tab.browser)
+      throw new ToolError("A tab cannot change browsers. Open the address in a new tab instead.");
+    if (!HISTORY_STEPS.has(input.url))
+      await checkAddress(tab.browser, normalizeUrl(input.url), input.self_made);
     const startedAt = Date.now();
     const previousUrl = tab.page.url();
     const options = {
@@ -610,8 +622,18 @@ export function registerTabTools(server: McpServer, deps: ToolDeps) {
     name: "navigate",
     title: "Navigate",
     description:
-      "Open a URL in a new tab (no tab given) or in a tab you have, or go back, forward or reload a tab. Work on any web page starts here, local development servers included: the browser renders JavaScript and carries the user's cookies and sign-ins, which a plain HTTP fetch does not. Without tab, a new tab for this session opens, the result starts with Opened and its id (which every page tool takes as tab), and about:blank gives a blank tab. Returns the final URL, title and HTTP status with any redirect it followed; when the page does not finish loading within timeout_ms, the result says Still loading with what the tab shows instead of failing. Lines to act on: Challenge cleared: a bot check that cleared by itself within about 15 s; Challenge: a CAPTCHA or bot wall, so try it yourself and use handoff when it does not clear; Challenge solved: carry on with the page; Blocked: the site refused the visit, so stop rather than retry. It also reports an HTTP login dialog (answer it with site and http_auth), a sign-in page that suggests an expired session and site notes for the host, and for a URL that downloads a file gives the saved path while the tab stays where it was. On your own tabs a cookie banner that shows within about 1.5 s is handled by the server's cookie banner setting (shown by tabs) and reported as an event. Refs from earlier snapshots stop working after a navigation or reload. If the page asks to confirm leaving because of unsaved changes, the tab stays where it is and the result says so; force: true leaves anyway. When a new tab fails to load, the call fails but the tab stays open on the error page and the error names its id. To load many URLs at once, use save_pages.",
+      "Open a URL in a new tab (no tab given) or in a tab you have, or go back, forward or reload a tab. Use the agents' browser for public sites, local, self-made and test pages. Use the owner's browser for the owner's accounts, with its own sign-ins. Without tab, a new tab for this session opens, the result starts with Opened and its id (which every page tool takes as tab), and about:blank gives a blank tab. Returns the final URL, title and HTTP status with any redirect it followed; when the page does not finish loading within timeout_ms, the result says Still loading with what the tab shows instead of failing. Lines to act on: Challenge cleared: a bot check that cleared by itself within about 15 s; Challenge: a CAPTCHA or bot wall, so try it yourself and use handoff when it does not clear; Challenge solved: carry on with the page; Blocked: the site refused the visit, so stop rather than retry. It also reports an HTTP login dialog (answer it with site and http_auth), a sign-in page that suggests an expired session and site notes for the host, and for a URL that downloads a file gives the saved path while the tab stays where it was. On your own tabs a cookie banner that shows within about 1.5 s is handled by the server's cookie banner setting (shown by tabs) and reported as an event. Refs from earlier snapshots stop working after a navigation or reload. If the page asks to confirm leaving because of unsaved changes, the tab stays where it is and the result says so; force: true leaves anyway. When a new tab fails to load, the call fails but the tab stays open on the error page and the error names its id. To load many URLs at once, use save_pages.",
     input: {
+      browser: z
+        .enum(BROWSERS)
+        .optional()
+        .describe("Browser of a new tab. Defaults to agents. An existing tab keeps its browser."),
+      self_made: z
+        .boolean()
+        .optional()
+        .describe(
+          "Set true for any page made by agents or for tests, even on a public site. These pages require the agents' browser.",
+        ),
       tab: z
         .string()
         .optional()
@@ -645,6 +667,7 @@ export function registerTabTools(server: McpServer, deps: ToolDeps) {
     },
     output: {
       tab: z.string(),
+      browser: z.enum(BROWSERS),
       url: z.string(),
       title: z.string().optional(),
       status: z.number().int().optional(),

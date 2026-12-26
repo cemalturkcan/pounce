@@ -52,14 +52,14 @@ let port = 0;
 let decoderTab = "";
 
 async function writeZoomPreferences(config: Config) {
-  await mkdir(path.join(config.profileDir, "Default"), { recursive: true });
+  await mkdir(path.join(config.agentsProfileDir, "Default"), { recursive: true });
   const perHost = ZOOMS.filter((zoom) => zoom.host !== "127.0.0.1").map((zoom) => [
     zoom.host,
     { last_modified: "13300000000000000", zoom_level: zoomLevel(zoom.factor) },
   ]);
   const defaultZoom = ZOOMS.find((zoom) => zoom.host === "127.0.0.1")?.factor ?? 1;
   await writeFile(
-    path.join(config.profileDir, "Default", "Preferences"),
+    path.join(config.agentsProfileDir, "Default", "Preferences"),
     JSON.stringify({
       partition: {
         default_zoom_level: { x: zoomLevel(defaultZoom) },

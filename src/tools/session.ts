@@ -196,6 +196,12 @@ export function registerSessionTools(server: McpServer, deps: ToolDeps) {
         throw new ToolError("clear cannot be combined with grant.", "Call site twice.");
       if (input.clear && input.http_auth)
         throw new ToolError("clear cannot be combined with http_auth.", "Call site twice.");
+      if (
+        input.tab &&
+        manager.getTab(input.tab).browser === "owner" &&
+        input.grant?.some((permission) => permission.startsWith("clipboard-"))
+      )
+        throw new ToolError("The owner's clipboard is not available to agents.");
       const target = targetOf(input);
       if (input.note !== undefined) requireTarget(input, "note");
       if (input.grant) requireTarget(input, "grant");

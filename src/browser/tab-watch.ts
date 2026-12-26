@@ -304,14 +304,15 @@ function dialogListeners(emitter: BrowserContext | Page) {
   return (emitter as (BrowserContext | Page) & DialogListeners).listeners("dialog");
 }
 
-export function watchDialogs(context: BrowserContext, adopt: (page: Page) => Tab) {
+export function watchDialogs(context: BrowserContext, adopt: (page: Page) => Tab | undefined) {
   const onDialog = (dialog: Dialog) => {
     const page = dialog.page();
     if (!page) return;
     const scriptListens =
       dialogListeners(context).some((listener) => listener !== onDialog) ||
       dialogListeners(page).length > 0;
-    answerTabDialog(adopt(page), dialog, scriptListens);
+    const tab = adopt(page);
+    if (tab) answerTabDialog(tab, dialog, scriptListens);
   };
   context.prependListener("dialog", onDialog);
 }

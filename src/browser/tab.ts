@@ -1,5 +1,6 @@
 import type { CDPSession, Dialog, Frame, Page, Request, Response, Route } from "playwright-core";
 import { z } from "zod";
+import type { BrowserName } from "./browsers.ts";
 import type { IssuedRef } from "./ref.ts";
 import { localClock } from "../shared/output.ts";
 
@@ -61,6 +62,7 @@ export type PendingDialog = {
 };
 
 export type Tab = {
+  readonly browser: BrowserName;
   id: string;
   page: Page;
   session: Promise<CDPSession>;

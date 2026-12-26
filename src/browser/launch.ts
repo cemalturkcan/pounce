@@ -1,3 +1,11 @@
+import { randomInt } from "node:crypto";
+import { existsSync } from "node:fs";
+import { mkdir, readFile, realpath } from "node:fs/promises";
+import { runCommand } from "../cli/process.ts";
+import { logEvent } from "../log/logger.ts";
+import { repeatUntil } from "../shared/async.ts";
+import type { BrowserLife } from "./browsers.ts";
+import { clearStaleProfileLock } from "./profile-lock.ts";
 import type { BrowserContext, BrowserType } from "playwright-core";
 import { LEGACY_SERVICE, SERVICE_NAME } from "../cli/daemon-control.ts";
 import type { Runner } from "../cli/process.ts";
@@ -98,4 +106,74 @@ export async function launchEnvironment(
   );
   const session = runsAsService(cgroup) ? await sessionDisplay(runner) : [];
   return Object.fromEntries([...inherited, ...session]);
+}
+
+async function virtualDisplay(): Promise<{ display: string; stop: () => void }> {
+  const number = randomInt(100, 60000);
+  const lock = `/tmp/.X${number}-lock`;
+  const socket = `/tmp/.X11-unix/X${number}`;
+  if (existsSync(lock) || existsSync(socket)) return virtualDisplay();
+  const display = `:${number}`;
+  const server = Bun.spawn(
+    ["Xvfb", display, "-screen", "0", "1920x1080x24", "-nolisten", "tcp", "-terminate"],
+    { stdout: "ignore", stderr: "ignore" },
+  );
+  const ready = await repeatUntil(
+    async () => {
+      const pid = await readFile(lock, "utf8").catch(() => "");
+      return Number(pid) === server.pid && existsSync(socket) ? true : undefined;
+    },
+    { delayMs: () => 50, giveUp: () => server.exitCode !== null || server.signalCode !== null },
+  );
+  if (!ready) throw new ToolError("Xvfb ended before the agents' display was ready.");
+  return { display, stop: () => server.kill() };
+}
+
+function ownerOptions(config: Config) {
+  const options = launchOptions(config);
+  return {
+    ...options,
+    ignoreDefaultArgs: true,
+    args: [
+      `--user-data-dir=${config.profileDir}`,
+      "--remote-debugging-pipe",
+      "--no-startup-window",
+      "--disable-extensions",
+      "--no-first-run",
+      "--no-default-browser-check",
+      ...(config.headless ? ["--headless"] : []),
+      ...(config.chromeSandbox ? [] : ["--no-sandbox"]),
+      ...options.args,
+    ],
+  };
+}
+
+export async function launchBrowser({ config, name, otherProfileDir }: BrowserLife) {
+  await mkdir(config.profileDir, { recursive: true });
+  const profile = await realpath(config.profileDir);
+  if (profile === (await realpath(otherProfileDir).catch(() => undefined)))
+    throw new ToolError("The two browsers need different profiles.");
+  const chromium = await loadChromium(config.engine);
+  const lock = await clearStaleProfileLock(config.profileDir);
+  if (lock === "cleared")
+    logEvent("profile_lock_cleared", { profileDir: config.profileDir }, "warn");
+  if (lock === "in-use") throw new ToolError("The browser profile is already in use.");
+  const cgroup = await readFile("/proc/self/cgroup", "utf8").catch(() => "");
+  const env = await launchEnvironment(process.env, runCommand, cgroup);
+  const options = name === "owner" ? ownerOptions(config) : launchOptions(config);
+  const screen = name === "agents" && !config.headless ? await virtualDisplay() : undefined;
+  if (screen) {
+    for (const key of DISPLAY_VARIABLES) delete env[key];
+    env.DISPLAY = screen.display;
+    env.XDG_SESSION_TYPE = "x11";
+    options.args.push("--ozone-platform=x11", "--mute-audio");
+  }
+  try {
+    const context = await chromium.launchPersistentContext(config.profileDir, { ...options, env });
+    if (screen) context.once("close", screen.stop);
+    return context;
+  } catch (cause) {
+    screen?.stop();
+    throw sandboxLaunchError(cause, config.chromeSandbox) ?? cause;
+  }
 }

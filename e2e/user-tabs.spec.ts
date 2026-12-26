@@ -56,7 +56,7 @@ async function visitCachedScript() {
 beforeAll(async () => {
   fixture = await startFixture();
   await mcp.deps.manager.ensureContext();
-  daemonCdp = await RawCdp.fromProfile(mcp.config.profileDir);
+  daemonCdp = await RawCdp.fromProfile(mcp.config.agentsProfileDir);
 });
 
 afterAll(async () => {
