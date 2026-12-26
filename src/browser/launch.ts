@@ -1,4 +1,5 @@
 import { backgroundDisplay, hyprlandWindow } from "./foreground.ts";
+import { installSoundExtension } from "../screens/extension/index.ts";
 import { randomInt } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, realpath } from "node:fs/promises";
@@ -140,6 +141,17 @@ async function virtualDisplay(number: number) {
   return { display, stop: () => server.kill() };
 }
 
+async function agentsOptions(config: Config) {
+  const options = launchOptions(config);
+  options.ignoreDefaultArgs.push("--disable-extensions", "--mute-audio");
+  options.args.push(
+    "--disable-audio-output",
+    "--enable-unsafe-extension-debugging",
+    "--allowlisted-extension-id=" + (await installSoundExtension(config.dataDir)),
+  );
+  return options;
+}
+
 function ownerOptions(config: Config) {
   const options = launchOptions(config);
   return {
@@ -182,7 +194,6 @@ async function displayFor(
   if (name === "agents") {
     delete env.XAUTHORITY;
     delete env.HYPRLAND_INSTANCE_SIGNATURE;
-    args.push("--mute-audio");
   }
   env.DISPLAY = screen.display;
   env.XDG_SESSION_TYPE = "x11";
@@ -205,7 +216,7 @@ export async function launchBrowser(
   if (lock === "in-use") throw new ToolError("The browser profile is already in use.");
   const cgroup = await readFile("/proc/self/cgroup", "utf8").catch(() => "");
   const env = await launchEnvironment(process.env, runCommand, cgroup);
-  const options = name === "owner" ? ownerOptions(config) : launchOptions(config);
+  const options = name === "owner" ? ownerOptions(config) : await agentsOptions(config);
   const screen = config.headless ? undefined : await displayFor(name, env, options.args, acting);
   try {
     const context = await chromium.launchPersistentContext(config.profileDir, { ...options, env });

@@ -172,6 +172,10 @@ A tab:
 - **Filled:** A socket that has not drained gets a fresh whole picture after the drain, not a queue of old ones.
   A silent view resumes with a whole picture too. Page input needs a picture of this document on this connection.
 - Sound comes from tabs of the agents' browser alone; `listen` for one of the owner's is `refused`.
+- **Filled:** `listen` is per connection and tab, independent of pictures. Turp switches a panel by turning off the
+  old tab and turning on the new one. Different panels can hear different tabs through one connection. A repeated
+  `on` is still one listener. The last `off`, disconnect or tab close stops capture. Each packet is raw stereo Opus
+  at 48 kHz. A slow connection misses packets rather than playing them late.
 
 ## The owner's hand on a tab
 

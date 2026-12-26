@@ -1,0 +1,9 @@
+{
+  "name": "Pounce tab sound",
+  "manifest_version": 3,
+  "version": "1.0",
+  "permissions": ["tabCapture", "offscreen", "debugger"],
+  "background": {
+    "service_worker": "worker.js"
+  }
+}
