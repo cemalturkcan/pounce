@@ -1,3 +1,5 @@
+import { agentWork } from "../shared/call-scope.ts";
+import { hiddenTab } from "../screens/closed-tabs.ts";
 import { readFile } from "node:fs/promises";
 import { z } from "zod";
 import type { AskImageBlock, AskTextBlock } from "../ask/adapter.ts";
@@ -143,9 +145,12 @@ export async function openBrowseExecutor(
     );
   };
 
+  const visible = (id: string) => {
+    const tab = manager.peekTab(id);
+    return tab && !hiddenTab(tab) ? tab : undefined;
+  };
   const closeOne = async (id: string) => {
-    if (manager.peekTab(id))
-      await withDeadline(manager.closeTab(id), CLOSE_MS).catch(() => undefined);
+    if (visible(id)) await withDeadline(manager.closeTab(id), CLOSE_MS).catch(() => undefined);
   };
 
   if (options.start.kind === "tab") {
@@ -200,7 +205,7 @@ export async function openBrowseExecutor(
 
   const bounceOffLimits = async () => {
     const strayed = [...tabs]
-      .map((id) => manager.peekTab(id))
+      .map((id) => visible(id))
       .map((tab) => ({ tab, url: tab?.page.url() ?? "about:blank" }))
       .find(({ url }) => url !== "about:blank" && offLimits(url, policy));
     if (!strayed?.tab) return undefined;
@@ -222,11 +227,14 @@ export async function openBrowseExecutor(
           tab.createdAt >= startedAt,
       );
     await inSequence(popups, async (popup) => {
+      if (hiddenTab(popup)) return;
+      agentWork()?.enter(popup);
       popup.browse = BROWSE_FLAGS;
       await withDeadline(
         popup.page.waitForLoadState("domcontentloaded", { timeout: POPUP_LOAD_MS }),
         POPUP_LOAD_MS + 500,
       ).catch(() => undefined);
+      if (hiddenTab(popup)) return;
       const url = popup.page.url();
       if (url !== "about:blank" && offLimits(url, policy)) {
         await closeOne(popup.id);
@@ -243,7 +251,7 @@ export async function openBrowseExecutor(
 
   const listTabs = () => {
     const lines = [...tabs].map((id) => {
-      const tab = manager.peekTab(id);
+      const tab = visible(id);
       return `${id}${id === current ? " (current)" : ""}${id === mainId ? " (the page you started on)" : ""}: ${tab ? tab.page.url() : "closed"}`;
     });
     return textExecution(lines.join("\n"));
@@ -263,7 +271,7 @@ export async function openBrowseExecutor(
         `Tab ${id} is not one of this task's tabs (${[...tabs].join(", ")}).`,
         true,
       );
-    const tab = manager.peekTab(id);
+    const tab = visible(id);
     if (!tab) {
       tabs.delete(id);
       if (current === id) current = mainId;
@@ -316,11 +324,11 @@ export async function openBrowseExecutor(
     },
     run,
     newTabsNote: () => (notes.length ? notes.splice(0).join("\n") : undefined),
-    currentUrl: () => manager.peekTab(mainId)?.page.url(),
+    currentUrl: () => visible(mainId)?.page.url(),
     pageTexts: async () => {
       const texts: string[] = [];
       await inSequence([...new Set([current, ...tabs])], async (id) => {
-        const tab = manager.peekTab(id);
+        const tab = visible(id);
         if (!tab || tab.page.isClosed()) return;
         const text = await withDeadline(pageMarkdown(tab.page, "page"), PAGE_TEXT_MS).catch(
           (): typeof TIMED_OUT => TIMED_OUT,

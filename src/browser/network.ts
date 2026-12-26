@@ -1,3 +1,4 @@
+import { closedToAgents } from "../screens/closed-tabs.ts";
 import type { Request, Route } from "playwright-core";
 import { inSequence, TIMED_OUT, withDeadline } from "../shared/async.ts";
 import { errorFrom, messageOf, ToolError } from "../shared/errors.ts";
@@ -10,7 +11,7 @@ const hidden = new WeakSet<Request>();
 
 export function ignoreRequest(tab: Tab, request: Request) {
   const previous = request.redirectedFrom();
-  if (!tab.screen?.holder && !hidden.has(request) && !(previous && hidden.has(previous)))
+  if (!closedToAgents(tab) && !hidden.has(request) && !(previous && hidden.has(previous)))
     return false;
   hidden.add(request);
   tab.pending.delete(request);
@@ -293,7 +294,7 @@ function buildHandler(tab: Tab, spec: InterceptSpec, rule: InterceptRule) {
     }
   };
   return async (route: Route) => {
-    if (tab.screen?.holder) return fallBack(route);
+    if (closedToAgents(tab)) return fallBack(route);
     const pending = applying.get(tab) ?? new Set<Promise<void>>();
     applying.set(tab, pending);
     const action = run(route);

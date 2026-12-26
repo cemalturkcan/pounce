@@ -1,3 +1,4 @@
+import { closedToAgents, hiddenTab } from "../screens/closed-tabs.ts";
 import { rm } from "node:fs/promises";
 import path from "node:path";
 import type {
@@ -94,8 +95,8 @@ export async function reserveFor(config: Config, tab: Tab, name: string) {
 }
 
 export function tellSaved(tab: Tab, target: string) {
-  if (!tab.screen?.holder) return pushEvent(tab, downloadSavedEvent(target));
-  if (!tab.screen.secret) (tab.heldDownloads ??= []).push(target);
+  if (!closedToAgents(tab)) return pushEvent(tab, downloadSavedEvent(target));
+  if (!hiddenTab(tab)) (tab.heldDownloads ??= []).push(target);
 }
 
 async function saveDownload(host: TabHost, tab: Tab, download: Download) {
@@ -116,7 +117,7 @@ export function watchTab(tab: Tab, host: TabHost) {
   const { page } = tab;
   let networkId = 0;
   const documentOf = new WeakMap<Request, number>();
-  tab.documents.push({ id: tab.currentDocument, url: page.url() });
+  tab.documents.push({ id: tab.currentDocument, url: hiddenTab(tab) ? "" : page.url() });
 
   page.on("close", () => host.closed(tab));
   const countNewDocuments = (frame: Frame) =>
@@ -156,12 +157,12 @@ export function watchTab(tab: Tab, host: TabHost) {
   });
   page.on("crash", () => {
     host.crashed(tab);
-    if (tab.screen?.holder) return;
+    if (closedToAgents(tab)) return;
     logEvent("tab_crash", { tab: tab.id, owner: tab.owner, url: page.url() }, "warn");
     pushEvent(tab, "the page crashed; reload it with navigate or close the tab");
   });
   page.on("console", (message) => {
-    if (tab.screen?.holder) return;
+    if (closedToAgents(tab)) return;
     const level = message.type();
     const { url, lineNumber, columnNumber } = message.location();
     pushConsole(tab, {
@@ -177,7 +178,7 @@ export function watchTab(tab: Tab, host: TabHost) {
     });
   });
   page.on("pageerror", (error) => {
-    if (tab.screen?.holder) return;
+    if (closedToAgents(tab)) return;
     pushConsole(tab, {
       url: page.url(),
       documentId: tab.currentDocument,
@@ -342,7 +343,7 @@ export function watchDialogs(context: BrowserContext, adopt: (page: Page) => Tab
 
 function answerTabDialog(tab: Tab, dialog: Dialog, scriptListens: boolean) {
   tab.dialogsOpened += 1;
-  if (tab.screen?.holder && !tab.unload) holdDialog(tab, dialog);
+  if (closedToAgents(tab) && !tab.unload) holdDialog(tab, dialog);
   else if (dialog.type() === "beforeunload") answerBeforeUnload(tab, dialog);
   else if (tab.browse) answerLookOnly(tab, dialog, "browsing only looks");
   else if (tab.unattended) answerLookOnly(tab, dialog, "no one drives this tab");
@@ -385,7 +386,7 @@ function watchSession(host: TabHost, tab: Tab) {
         tab.documentAt = Date.now();
         tab.routes += 1;
         if (type === "BackForwardCacheRestore") tab.loads += 1;
-        if (tab.screen?.holder) {
+        if (closedToAgents(tab)) {
           tab.document = undefined;
           tab.committingDocument = undefined;
           documentCommitted(tab, "");
@@ -397,13 +398,13 @@ function watchSession(host: TabHost, tab: Tab) {
         });
       });
       await session.send("Page.enable");
-      reconcileDocument(tab, tab.page.url());
+      if (!hiddenTab(tab)) reconcileDocument(tab, tab.page.url());
       await openErrorChannel(consoleHookMode(host.config), tab, session);
     })
     .catch(() => undefined);
 }
 function expectPopup(host: TabHost, tab: Tab, url: string, userGesture: boolean) {
-  if (tab.screen?.holder) return;
+  if (closedToAgents(tab)) return;
   const openedAt = Date.now();
   let settle: (() => void) | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;

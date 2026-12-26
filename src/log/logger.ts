@@ -257,6 +257,11 @@ export class Logger {
   private reportedFailure = false;
   private dirReady = false;
   private closed = false;
+  private readonly silentTabs = new Set<string>();
+
+  silenceTab(id: string) {
+    this.silentTabs.add(id);
+  }
 
   constructor(options: LoggerOptions) {
     this.dir = options.dir;
@@ -274,6 +279,7 @@ export class Logger {
 
   log(level: LogLevel, event: string, fields: LogFields = {}) {
     if (this.closed || !this.enabled(level)) return;
+    if (isText(fields.tab) && this.silentTabs.has(fields.tab.trim())) return;
     try {
       const time = this.now();
       const redact = (text: string) => (this.redactor ? this.redactor.redact(text) : text);

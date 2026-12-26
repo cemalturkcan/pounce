@@ -1,3 +1,4 @@
+import { closedToAgents, hiddenTab } from "../screens/closed-tabs.ts";
 import { OWNER_HAS_TAB } from "../screens/holder.ts";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { Response } from "playwright-core";
@@ -222,11 +223,11 @@ export function registerTabTools(server: McpServer, deps: ToolDeps) {
         "Recent background errors (newest last):",
         ...faults.map((fault) => `  ${localClock(fault.time)} ${fault.source}: ${fault.message}`),
       );
-    const listed = manager.listTabs();
+    const listed = manager.listTabs().filter((tab) => !hiddenTab(tab));
     const tabs = await Promise.all(
       listed.map(async (tab) => {
-        const title = tab.dialog || tab.screen?.holder ? undefined : await pageTitle(tab.page);
-        if (tab.screen?.holder)
+        const title = tab.dialog || closedToAgents(tab) ? undefined : await pageTitle(tab.page);
+        if (closedToAgents(tab))
           return {
             id: tab.id,
             browser: tab.browser,
@@ -391,6 +392,7 @@ export function registerTabTools(server: McpServer, deps: ToolDeps) {
         await Promise.all(
           manager
             .tabsOf(owner)
+            .filter((tab) => !closedToAgents(tab))
             .map(async (tab) => [tab, tab.dialog ? undefined : await pageTitle(tab.page)] as const),
         ),
       );

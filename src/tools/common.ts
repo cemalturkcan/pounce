@@ -1,3 +1,4 @@
+import { hiddenTab, SECRET_TAB } from "../screens/closed-tabs.ts";
 import type { AnySchema } from "@modelcontextprotocol/sdk/server/zod-compat.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
@@ -256,6 +257,7 @@ export function defineTool<
         ...(tabId ? [tabId] : []),
       ];
       const targets = ids.flatMap((id) => deps.manager.peekTab(id) ?? []);
+      if (targets.some(hiddenTab)) return rejected(SECRET_TAB);
       if (targets.some((target) => target.screen?.holder)) return rejected(OWNER_HAS_TAB);
       const tab = tabId === undefined ? undefined : deps.manager.peekTab(tabId);
       const moved = tab ? deps.manager.movedSinceSeen(tab) : undefined;
@@ -359,6 +361,7 @@ export function defineTool<
         const policy = await explainPolicyBlock(base, deps.manager.config.chromePolicyDirs).catch(
           () => undefined,
         );
+        if (ownerTake.signal.aborted) return rejected(INTERRUPTED);
         const described = policy ? `${base}\n${policy}` : base;
         const failed = cause instanceof ToolError ? cause.cause : cause;
         record({

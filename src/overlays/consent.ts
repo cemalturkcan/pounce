@@ -1,3 +1,4 @@
+import { closedToAgents } from "../screens/closed-tabs.ts";
 import { setTimeout as delay } from "node:timers/promises";
 import { repeatUntil, withDeadline } from "../shared/async.ts";
 import type { AutoConsent } from "../config/config.ts";
@@ -34,7 +35,7 @@ function consentPass(tab: Tab, mode: Exclude<AutoConsent, "off">) {
 }
 
 async function clickConsent(tab: Tab, mode: Exclude<AutoConsent, "off">) {
-  if (tab.page.isClosed() || tab.screen?.holder) return undefined;
+  if (tab.page.isClosed() || closedToAgents(tab)) return undefined;
   const action = dismissOverlays(tab.page, { consent: mode, allowAccept: true, consentOnly: true });
   clicking.set(tab, action);
   const clicks = await withDeadline(action, CONSENT_PASS_MS).catch(() => undefined);

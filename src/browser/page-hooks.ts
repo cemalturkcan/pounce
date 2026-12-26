@@ -1,3 +1,4 @@
+import { closedToAgents } from "../screens/closed-tabs.ts";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { CDPSession, Disposable } from "playwright-core";
@@ -494,7 +495,7 @@ function takeDelivery(
   source: number | undefined,
   options: { keepKnown: boolean },
 ) {
-  if (tab.screen?.holder) return;
+  if (closedToAgents(tab)) return;
   for (const line of (delivery.text ?? "").split("\n").filter(Boolean)) {
     const parsed = parseJson(line, keyedEntrySchema);
     if (!parsed.success) continue;

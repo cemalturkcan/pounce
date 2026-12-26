@@ -1,3 +1,4 @@
+import { closedToAgents } from "../screens/closed-tabs.ts";
 import type { CDPSession, Dialog, Frame, Page, Request, Response, Route } from "playwright-core";
 import { z } from "zod";
 import type { ServerMessage } from "../screens/messages.ts";
@@ -154,7 +155,7 @@ export function pushEvent(
   text: string | (() => string),
   options: { at?: number; stamped?: boolean } = {},
 ) {
-  if (tab.screen?.holder) return;
+  if (closedToAgents(tab)) return;
   pushBounded(
     tab.events,
     { at: options.at ?? Date.now(), text, stamped: options.stamped },

@@ -24,7 +24,11 @@ export async function serveScreens(harness: McpHarness) {
 export async function connectPeer(harness: McpHarness) {
   const { screens } = harness.deps.manager;
   if (!screens) throw new Error("No socket");
-  const socket = createConnection(screens.path);
+  return connectSocket(screens.path);
+}
+
+export async function connectSocket(path: string) {
+  const socket = createConnection(path);
   const reader = serverReader();
   const seen: ServerMessage[] = [];
   const queue = new ReadableStream<ServerMessage>({

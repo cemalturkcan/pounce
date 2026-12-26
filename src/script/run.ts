@@ -1,3 +1,4 @@
+import { closedToAgents, hiddenTab, noteTrace, SECRET_TAB } from "../screens/closed-tabs.ts";
 import { AgentWork, INTERRUPTED, OWNER_HAS_TAB, trackPress } from "../screens/holder.ts";
 import type { BrowserContext, Locator, Page } from "playwright-core";
 import { type BrowserManager, checkAgentClose, DRAW_WAIT_MS } from "../browser/manager.ts";
@@ -128,6 +129,15 @@ export async function runScript(
   const { manager, store, secrets, redactor } = deps;
   const refs = new CheckedRefs(manager, options.given ?? manager.givenRefs());
   const context = tab?.page.context() ?? (await manager.ensureContext("agents"));
+  const scriptContext = <Owner extends object>(object: Owner) => {
+    if (object === context) return context;
+    if (object === manager.ownerContext) return manager.ownerContext;
+    if (manager.screens)
+      return context
+        .browser()
+        ?.contexts()
+        .find((candidate) => candidate === object);
+  };
   const logs: string[] = [];
   const opened = new Set<Tab>();
   const driven = new Set<Tab>();
@@ -290,21 +300,44 @@ export async function runScript(
       },
       replacement: (object, method) => {
         const ownerContext = manager.ownerContext;
-        const browserContext =
-          object === context ? context : object === ownerContext ? ownerContext : undefined;
+        if (manager.screens && (method === "startTracing" || method === "stopTracing")) {
+          const browser = context.browser();
+          if (object === browser && browser)
+            return async (...args: unknown[]) => {
+              const result = await callMember(browser, method, args);
+              noteTrace(browser, method === "startTracing");
+              return result;
+            };
+        }
+        const browserContext = scriptContext(object);
         if (browserContext && (manager.screens || browserContext === ownerContext)) {
           if (method === "pages")
             return () =>
               browserContext.pages().filter((page) => {
                 const candidate = manager.tabOf(page);
-                return !candidate?.screen?.holder && (object !== ownerContext || candidate);
+                return candidate
+                  ? !closedToAgents(candidate)
+                  : !manager.screens && object !== ownerContext;
               });
           if (manager.screens && method !== "newPage") {
+            const browser = browserContext.browser();
+            if (browser && (method === "browser" || method === "newCDPSession")) {
+              if (
+                manager
+                  .listTabs()
+                  .some(
+                    (candidate) =>
+                      candidate.page.context().browser() === browser && hiddenTab(candidate),
+                  )
+              )
+                throw new ToolError(SECRET_TAB);
+              work.enter(browser);
+            }
             if (
               manager
                 .listTabs()
                 .some(
-                  (candidate) => candidate.page.context() === object && candidate.screen?.holder,
+                  (candidate) => candidate.page.context() === object && closedToAgents(candidate),
                 )
             )
               throw new ToolError(OWNER_HAS_TAB);
@@ -336,8 +369,8 @@ export async function runScript(
               );
             };
         }
-        if (manager.screens && object === context && method === "newPage")
-          return () => openTab(undefined, "agents", context);
+        if (manager.screens && browserContext && method === "newPage")
+          return () => openTab(undefined, "agents", browserContext);
         const ownerTab = manager.tabOf(object);
         if (ownerTab?.screen && method === "requests") return () => visibleRequests(ownerTab);
         if (manager.screens && method === "close") {

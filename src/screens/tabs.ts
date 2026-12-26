@@ -1,3 +1,4 @@
+import { closePopups, rootGone, seal } from "./closed-tabs.ts";
 import { z } from "zod";
 import { parseJson } from "../shared/decode.ts";
 import { isDeepStrictEqual } from "node:util";
@@ -96,7 +97,14 @@ export class ScreenTabs {
       document: crypto.randomUUID(),
       secret: parent?.secret ?? false,
     };
-    if (tab.screen.holder) await stopAgents(tab);
+    if (tab.screen.secret && source !== "agent" && source !== "owner") {
+      seal(tab, source);
+      if (rootGone(tab)) {
+        await manager.closeTab(tab.id, { reason: "turp" }).catch(() => undefined);
+        if (tab.page.isClosed()) return;
+      }
+    }
+    if (tab.screen.holder || tab.screen.secret) await stopAgents(tab);
     await this.asks.watch(tab, manager);
     await this.observe(tab, await tab.session);
     if (!tab.screenSize) await this.measure(tab);
@@ -208,6 +216,7 @@ export async function tabs(
     throw new ScreenError("unknown_tab", "This tab is not open.");
   switch (request.kind) {
     case "move":
+      if (tab.screen.secret) throw new ScreenError("secret", "A secret tab cannot be moved.");
       requireSession(screens, request.session);
       if (screens.hasSession(tab.owner) || !(tab.screen.kept || tab.screen.holder))
         throw new ScreenError("refused", "Only a kept or held tab of an ended session can move.");
@@ -225,6 +234,7 @@ export async function tabs(
       break;
     case "close":
       await manager.closeTab(tab.id, { reason: "turp" });
+      await closePopups(manager, tab);
       break;
   }
   return { message: { kind: "done", to: request.kind, id: request.id } };

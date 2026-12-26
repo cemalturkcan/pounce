@@ -1,4 +1,5 @@
-import type { BrowserContext } from "playwright-core";
+import { hiddenTab, SECRET_TAB } from "./closed-tabs.ts";
+import type { Browser, BrowserContext } from "playwright-core";
 import { stopConsent } from "../overlays/consent.ts";
 import { inSequence } from "../shared/async.ts";
 import { pauseConsole, resumeConsole } from "../browser/page-hooks.ts";
@@ -18,7 +19,7 @@ export const INTERRUPTED =
   OWNER_HAS_TAB +
   " The action may have been cut short. Its result is unknown; look again before continuing.";
 
-const active = new WeakMap<Tab | BrowserContext, Set<AgentWork>>();
+const active = new WeakMap<Tab | BrowserContext | Browser, Set<AgentWork>>();
 
 export class AgentWork {
   private readonly groups = new Set<Set<AgentWork>>();
@@ -31,7 +32,8 @@ export class AgentWork {
     this.interrupt = interrupt;
   }
 
-  enter(target: Tab | BrowserContext) {
+  enter(target: Tab | BrowserContext | Browser) {
+    if ("page" in target && hiddenTab(target)) throw new ToolError(SECRET_TAB);
     if ("screen" in target && target.screen?.holder) throw new ToolError(OWNER_HAS_TAB);
     if (!this.pending) return;
     const group = active.get(target) ?? new Set<AgentWork>();
@@ -73,16 +75,21 @@ async function releaseInput(tab: Tab) {
 }
 
 export async function stopAgents(tab: Tab, signal?: AbortSignal) {
-  const work = new Set([...(active.get(tab) ?? []), ...(active.get(tab.page.context()) ?? [])]);
+  const context = tab.page.context();
+  const browser = context.browser();
+  const work = new Set([
+    ...(active.get(tab) ?? []),
+    ...(active.get(context) ?? []),
+    ...((tab.screen?.secret && browser && active.get(browser)) || []),
+  ]);
   for (const action of work) action.interrupt();
-  await unlessDialog(
-    tab,
-    Promise.all([
-      stopConsent(tab),
-      finishInterceptions(tab),
-      ...[...work].map((action) => action.done),
-    ]),
-  );
+  const stopped = Promise.all([
+    stopConsent(tab),
+    finishInterceptions(tab),
+    ...[...work].map((action) => action.done),
+  ]);
+  if (tab.screen?.secret) await stopped;
+  else await unlessDialog(tab, stopped);
   signal?.throwIfAborted();
   await Promise.all([finishRecording(tab), clearRules(tab), unlessDialog(tab, pauseConsole(tab))]);
   signal?.throwIfAborted();
@@ -116,7 +123,7 @@ async function give({ manager, screens }: ScreenContext, tab: Tab) {
     tab.lastSeenUrl = undefined;
     tab.humanInput = undefined;
   }
-  if (!tab.page.isClosed()) await unlessDialog(tab, resumeConsole(tab));
+  if (!screen.secret && !tab.page.isClosed()) await unlessDialog(tab, resumeConsole(tab));
   screen.holder = null;
   for (const file of tab.heldDownloads?.splice(0) ?? [])
     if (existsSync(file)) pushEvent(tab, downloadSavedEvent(file));

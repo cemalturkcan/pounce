@@ -48,7 +48,7 @@ request is answered once, with `done` or `error`, both with its `id`. `to` in `d
 - **A state counts once it is confirmed.** What a request changes is told first, to everybody, and then confirmed:
   `changed` or `closed` comes before its `done`.
 - Requests for one tab are carried out in the order in which they came. Only `give`, `take` and `close` pass a `take` that
-  still waits.
+  still waits. **Filled:** A `close` can also cancel a waiting `secret` confirmation, never its mark.
 - An answer can take as long as it needs. There is no time limit.
 
 | Error               | Means                                                                                               |
@@ -62,7 +62,7 @@ request is answered once, with `done` or `error`, both with its `id`. `to` in `d
 | `unknown_view`      | this connection watches no such view                                                                |
 | `unknown_download`  | there is no such download, or it was collected                                                      |
 | `stale`             | the `hold`, the `document`, the `number` or the `ask` is not the present one; nothing was done      |
-| `cancelled`         | a `take` that another `take`, a `give` or the end of the tab called off                             |
+| `cancelled`         | a waiting `take` or `secret` confirmation was called off                                            |
 | `secret`            | a secret tab is neither given back nor kept                                                         |
 | `refused`           | pounce does not do this, such as opening a local page in the owner's browser for an agent's session |
 | `browser_ended`     | the browser it is about does not run                                                                |
@@ -279,6 +279,15 @@ the tab is given back, however short it is. In a text `<covered>` stands in its 
 logs of every session until it is gone. It is confirmed once this holds, and nothing takes it back: `give` and `keep` are
 answered with the error `secret`. It says nothing about who holds the tab. Only views, input and `close` still reach it. A
 tab that cannot be closed stays shut.
+
+- **Filled:** The mark blocks new work immediately. A repeated request waits for the same protection, even after
+  disconnect. Only `done` confirms that earlier work and recording have ended, including browser and context traces
+  a script left running. A failed request never removes the mark.
+- **Filled:** The tools omit these tabs from lists and session cleanup. No title or address of one goes into tab history.
+  The live views use the private socket as before; the program on it serves only the owner's devices.
+- **Filled:** Closing the marked tab closes its later popups, including their popups, even when an intermediate tab
+  is gone. A failed close can be requested again for a surviving tab. The mark outlives a socket, not the browser:
+  after daemon death the old pages are gone and their ids cannot address new pages.
 
 ## What a page asks
 

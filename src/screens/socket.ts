@@ -26,7 +26,7 @@ import { sound } from "./sound.ts";
 import { sizes } from "./sizes.ts";
 import { answerAsks } from "./asks.ts";
 import { hand } from "./hand.ts";
-import { secret } from "./secret.ts";
+import { interruptSecret, secret } from "./secret.ts";
 import { ownerTabs } from "./owner-tabs.ts";
 
 function dispatch(context: ScreenContext, request: Request): Answer | Promise<Answer> {
@@ -129,14 +129,16 @@ class Requests {
 
   private interrupt(key: string, line: Queued[]) {
     const first = line[0];
-    if (first?.request.kind !== "take") return;
-    const at = line.findIndex(
-      ({ request }, index) => index > 0 && ["give", "take", "close"].includes(request.kind),
-    );
+    if (first?.request.kind !== "take" && first?.request.kind !== "secret") return;
+    const closingOnly = first.request.kind === "secret";
+    const passes = closingOnly ? ["close"] : ["give", "take", "close"];
+    const at = line.findIndex(({ request }, index) => index > 0 && passes.includes(request.kind));
     if (at < 0) return;
     if (at > 1) line.splice(1, 0, ...line.splice(at, 1));
     const tab = first.context.manager.peekTab(key);
-    if (tab) interruptTake(tab, line[1]?.request.kind === "close");
+    if (!tab) return;
+    if (closingOnly) interruptSecret(tab);
+    else interruptTake(tab, line[1]?.request.kind === "close");
   }
 
   private async drain(key: string, line: Queued[]): Promise<void> {

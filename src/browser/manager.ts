@@ -1,3 +1,10 @@
+import {
+  checkingOpener,
+  closedToAgents,
+  closePopups,
+  hiddenTab,
+  SECRET_TAB,
+} from "../screens/closed-tabs.ts";
 import type { ScreenTabs } from "../screens/tabs.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Browser, BrowserContext, Frame, Locator, Page } from "playwright-core";
@@ -69,7 +76,7 @@ const BEHIND_MARKER = "about:blank#web-agent-behind-";
 export const DRAW_WAIT_MS = 1000;
 
 function sighting(tab: Tab) {
-  return tab.screen?.holder
+  return closedToAgents(tab)
     ? { id: tab.id, url: "(owner has this tab)" }
     : { id: tab.id, url: tab.page.url(), title: tab.title };
 }
@@ -89,6 +96,7 @@ export class BrowserManager {
   private readonly byPage = new WeakMap<object, Tab>();
   private readonly history: TabHistory;
   private readonly openedPopups: { at: number; openerId: string; page: Page }[] = [];
+  private readonly pendingOpeners = new Map<string, Tab>();
   private readonly openedTargets: { at: number; openerTargetId: string; targetId: string }[] = [];
   private readonly openingBehind = new Map<string, (tab: Tab) => void>();
   private readonly ids: TabCounter;
@@ -303,6 +311,10 @@ export class BrowserManager {
     const session = await this.browserCDPSession(browser);
     session.on("Target.targetCreated", ({ targetInfo }) => {
       if (targetInfo.type !== "page" || !targetInfo.openerId) return;
+      const opener =
+        this.listTabs().find((tab) => tab.targetId === targetInfo.openerId) ??
+        this.pendingOpeners.get(targetInfo.openerId);
+      if (opener?.screen?.secret) this.pendingOpeners.set(targetInfo.targetId, opener);
       pushBounded(
         this.openedTargets,
         { at: Date.now(), openerTargetId: targetInfo.openerId, targetId: targetInfo.targetId },
@@ -310,6 +322,7 @@ export class BrowserManager {
       );
     });
     session.on("Target.targetDestroyed", ({ targetId }) => {
+      this.pendingOpeners.delete(targetId);
       const index = this.openedTargets.findIndex((entry) => entry.targetId === targetId);
       if (index !== -1) this.openedTargets.splice(index, 1);
     });
@@ -318,6 +331,8 @@ export class BrowserManager {
 
   private reset(life: BrowserLife) {
     life.consoleHook.forget();
+    for (const [id, parent] of this.pendingOpeners)
+      if (parent.browser === life.name) this.pendingOpeners.delete(id);
     if (life.name === "agents") this.cookies.clear();
     if (this.shuttingDown) logEvent("browser_closed", { browser: life.name, reason: "shutdown" });
     else
@@ -339,7 +354,7 @@ export class BrowserManager {
     if (existing) return existing;
 
     const session = pageSession(page);
-    void session
+    const identifying = session
       .then((opened) => opened.send("Target.getTargetInfo"))
       .then(({ targetInfo }) => {
         tab.targetId = targetInfo.targetId;
@@ -376,6 +391,8 @@ export class BrowserManager {
       dialogsHeld: 0,
       dialogWatchers: new Set(),
     };
+    const url = page.url();
+    if (this.screens && !this.openingBehind.has(url)) checkingOpener(tab, true);
     this.tabs.set(tab.id, tab);
     this.byPage.set(page, tab);
     watchTab(tab, { ...this.host, profile: life.profile, config: life.config });
@@ -395,7 +412,6 @@ export class BrowserManager {
           .catch(() => popup.close().catch(() => undefined));
       });
     }
-    const url = page.url();
     if (url.startsWith(BEHIND_MARKER)) {
       const opened = this.openingBehind.get(url);
       if (opened) opened(tab);
@@ -411,8 +427,16 @@ export class BrowserManager {
     );
     void page
       .opener()
-      .then((opener) => {
-        const parent = opener ? this.byPage.get(opener) : undefined;
+      .then(async (opener) => {
+        let parent = opener ? this.byPage.get(opener) : undefined;
+        if (!parent && this.screens && this.pendingOpeners.size) {
+          await identifying;
+          if (!tab.targetId) return;
+          parent = this.pendingOpeners.get(tab.targetId);
+        }
+        checkingOpener(tab, false);
+        const first = tab.documents[0];
+        if (first && !first.url && !parent?.screen?.secret) first.url = page.url();
         if (parent && tab.owner === UNCLAIMED_OWNER) tab.owner = parent.owner;
         if (!parent) return;
         this.popupOpened(tab, parent, runningActions(parent.id, running.get(parent) ?? []));
@@ -465,7 +489,8 @@ export class BrowserManager {
     this.cookies.settle(tab.page.context());
     if (this.windowOpener === tab) this.windowOpener = undefined;
     for (const check of tab.popupChecks) check.finish(false);
-    if (!tab.closingByTool && !this.shuttingDown && !tab.screen?.holder)
+    if (tab.screen?.secret && told !== "turp") void closePopups(this, tab).catch(() => undefined);
+    if (!tab.closingByTool && !this.shuttingDown && !closedToAgents(tab))
       logEvent("tab_closed_outside", { tab: tab.id, owner: tab.owner, url: tab.page.url() });
     this.history.closed(
       sighting(tab),
@@ -563,8 +588,12 @@ export class BrowserManager {
 
   getTab(id: string) {
     const tab = this.tabs.get(id.trim());
-    if (tab && !tab.page.isClosed()) return tab;
+    if (tab && !tab.page.isClosed()) {
+      if (hiddenTab(tab) && agentWork()) throw new ToolError(SECRET_TAB);
+      return tab;
+    }
     const open = this.listTabs()
+      .filter((candidate) => !hiddenTab(candidate))
       .map(
         (candidate) =>
           `${candidate.id} [${candidate.browser}] (${shownUrl(sighting(candidate).url)})`,
@@ -728,6 +757,7 @@ export class BrowserManager {
         tab.browser === "agents" &&
         tab.owner === UNCLAIMED_OWNER &&
         !tab.openingForUser &&
+        !hiddenTab(tab) &&
         !tab.page.isClosed() &&
         tab.page.url() === "about:blank",
     );
@@ -777,12 +807,19 @@ export class BrowserManager {
       );
     }
     if (tab.page.isClosed()) return;
-    const closed = await withDeadline(tab.page.close(), CLOSE_TIMEOUT_MS);
-    if (closed === TIMED_OUT)
-      throw new ToolError(
-        `Tab ${id} did not close within ${CLOSE_TIMEOUT_MS / 1000} s.`,
-        "The page may be busy; try again or check tabs.",
-      );
+    try {
+      const closed = await withDeadline(tab.page.close(), CLOSE_TIMEOUT_MS);
+      if (closed === TIMED_OUT)
+        throw new ToolError(
+          `Tab ${id} did not close within ${CLOSE_TIMEOUT_MS / 1000} s.`,
+          "The page may be busy; try again or check tabs.",
+        );
+    } finally {
+      if (!tab.page.isClosed()) {
+        tab.closingByTool = false;
+        tab.closeReason = undefined;
+      }
+    }
   }
 
   private async openKeeper(context: BrowserContext) {
@@ -889,6 +926,7 @@ export class BrowserManager {
   async closeIdleOrphans(now = Date.now()) {
     const idle = this.listTabs().filter(
       (tab) =>
+        !hiddenTab(tab) &&
         tab.owner === ORPHANED_OWNER &&
         now - Math.max(tab.orphanedAt ?? 0, tab.lastUsedAt) > ORPHAN_IDLE_MS,
     );
@@ -1102,10 +1140,11 @@ async function placesOf(
 }
 
 function survivesEnd(tab: Tab) {
-  return Boolean(tab.screen?.kept || tab.screen?.holder);
+  return Boolean(tab.screen?.kept || closedToAgents(tab));
 }
 
 export function checkAgentClose(tab: Tab) {
+  if (hiddenTab(tab)) throw new ToolError(SECRET_TAB);
   if (tab.screen?.kept)
     throw new ToolError("The owner kept this tab open. Only the owner may close it.");
   if (tab.screen?.holder) throw new ToolError("The owner has this tab in hand.");
@@ -1120,6 +1159,7 @@ function isBlankForAnyone(tab: Tab) {
   return (
     (tab.owner === UNCLAIMED_OWNER || tab.owner === ORPHANED_OWNER) &&
     !tab.openingForUser &&
+    !hiddenTab(tab) &&
     !tab.page.isClosed() &&
     tab.page.url() === "about:blank"
   );
