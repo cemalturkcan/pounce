@@ -282,7 +282,9 @@ describe("storage areas local, session and indexeddb", () => {
 
   beforeAll(async () => {
     tab = await openTab("/doc");
-    await tab.page.waitForFunction(() => document.body.textContent?.includes("idb ready"));
+    await tab.page.waitForFunction(
+      () => document.getElementById("idb-status")?.textContent === "idb ready",
+    );
   });
 
   afterAll(async () => {
