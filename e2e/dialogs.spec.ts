@@ -227,6 +227,7 @@ describe("dialogs wait for the agent", () => {
       .array(
         z.object({
           id: z.string(),
+          browser: z.enum(["agents", "owner"]),
           ownership: z.string(),
           url: z.string(),
           title: z.string().optional(),
@@ -237,7 +238,7 @@ describe("dialogs wait for the agent", () => {
       .parse(listed.structured?.tabs);
     const rebuilt = entries.map(
       (entry) =>
-        `${entry.id} [${entry.ownership}] ${entry.url} ${entry.dialog ? `(${entry.dialog})` : entry.unresponsive ? "(unresponsive)" : JSON.stringify(entry.title)}`,
+        `${entry.id} [${entry.ownership}] ${entry.url} ${entry.dialog ? `(${entry.dialog})` : entry.unresponsive ? "(unresponsive)" : JSON.stringify(entry.title)} [${entry.browser}]`,
     );
     expect(rebuilt).toStrictEqual(listed.text.split("\nTabs:\n")[1]?.split("\n") ?? []);
   });

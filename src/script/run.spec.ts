@@ -38,6 +38,7 @@ async function runScriptInChild(code: string, timeoutMs: number, cancelAfterMs =
     const { ToolError } = await import(${JSON.stringify(errorsModule)});
     const { recentFaults } = await import(${JSON.stringify(faultsModule)});
     class Page extends EventEmitter {
+      context() { return {}; }
       goto() { return new Promise((resolve) => setTimeout(() => resolve(null), 10)); }
       url() { return "about:fake"; }
       ping(value) { setTimeout(() => this.emit("ping", value), 10); return Promise.resolve(); }

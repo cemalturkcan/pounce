@@ -119,6 +119,10 @@ class FakePage {
   closed = false;
   private readonly events = new EventEmitter();
 
+  context() {
+    return {};
+  }
+
   isClosed() {
     return this.closed;
   }
@@ -138,7 +142,7 @@ class FakePage {
 }
 
 function fakeTab(id = "t1", page: ClosablePage = new FakePage()) {
-  // SAFETY: a job reads only the id and the page's closed state and close event of its tab for a script that makes no browser call
+  // SAFETY: a job reads only the id and the page's context, closed state and close event of its tab for a script that makes no browser call
   return { id, page } as Tab;
 }
 
