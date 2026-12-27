@@ -2,8 +2,7 @@
 
 State of `feat/turp`, on top of `main` (`6ba1e89`): two browsers instead of one, and a socket through which a program shows
 the tabs of the agents to their owner and lets them take part. Made for Turp, usable by any program. It is not in use yet:
-the service that runs on the owner's machine is an older state, and the switch below waits for the owner's word, as does
-pushing the branch.
+the service that runs on the owner's machine is an older state, and the switch below waits for the owner's word.
 
 What it does and how to talk to it is in [docs/screens-socket.md](docs/screens-socket.md), settings and folders in
 [docs/configuration.md](docs/configuration.md), the layout of the code and how to test it in
