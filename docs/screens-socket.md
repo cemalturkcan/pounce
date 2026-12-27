@@ -235,6 +235,8 @@ A tab:
 - Giving back, a `hold` that ends and a connection that ends release every key and button that is still down.
 - **Filled:** The size of a `fit` ends with its `hold` too: with `give`, with another `take`, and with the connection that
   asked for it. The page gets back the size it had, also the one of a device that an agent emulates.
+- **Filled:** During a drag, consecutive sizes waiting on the same connection for the same hold are applied once, at the
+  last size. Each request gets the result of that change, in order. A return to the original size is a separate step.
 - **Filled:** While a dialog is open the page takes no input: `input`, `go` and `copy` are `stale` until it is answered. An
   `input` or `go` that opens one is `done` at once. A tab can be taken and given back while its dialog is open.
 
@@ -383,7 +385,10 @@ in its bytes, with `format`, `width` and `height`. It is a tab in no list.
 - **Filled:** A mark lies outside of what it marks, with a gap of 2 px. Where it reaches beyond what is drawn, the picture grows
   there, in white, so `width` and `height` of `done` can be larger than those asked for.
 - **Filled:** `lines` marks the innermost blocks that have the lines: the rows of a table and not the table. An outer block
-  is marked when its inner ones lack the first or the last of the lines it has. Lines that no block has are `failed`.
+  is marked when its inner ones lack the first or the last of the lines it has. A block with no box is left out of this
+  choice. For `display:contents` the boxes of the children count. Lines that no block has are `failed`.
+- **Filled:** A point on a pseudo-element belongs to its host, and one on a frame's root belongs to the frame. For an
+  element with no box the nearest ancestor with a box counts instead, if there is one.
 - **Filled:** When nothing but the page itself stands at a point, and for `image`, the close picture shows the surroundings of
   the point. The least size, 400 × 300, is counted in CSS px of the copy, so the picture has at least 800 × 600 px of its own.
 - **Filled:** With one of `width` and `height`, an `image` or `svg` keeps its proportions. An `svg` that names no size has that of

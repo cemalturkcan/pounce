@@ -665,6 +665,84 @@ test("the close picture shows the area in twice the pixels with room around it",
   expect(size(image).width).toBeLessThan(1600);
 });
 
+const pointOn = async (content: string, x: number, y: number) =>
+  draw(page(content), { part: "close", mark: { type: "point", x: x / 800, y: y / 600 } });
+
+const rowStyle = "position:absolute;left:100px;top:100px;width:600px;height:80px";
+const row = (content: string) => `<div style='${rowStyle}' data-source='4-6'>${content}</div>`;
+
+test.each([
+  ["a hidden sibling", row("") + "<p hidden data-source='5'>Hidden</p>"],
+  ["a hidden child", row("<p style='display:none' data-source='5'>Hidden</p>")],
+  [
+    "a boxless parent",
+    "<div style='display:contents' data-source='5'>" +
+      block("blue", 100, 100, 200, 30) +
+      block("blue", 500, 140, 200, 40) +
+      "</div>",
+  ],
+])("line marks use rendered boxes with %s", async (_name, content) => {
+  const image = await draw(page(content), { mark: { type: "lines", from: 5, to: 5 } });
+  expect(boundsOf(image, MARK)).toEqual({ x: [95, 704], y: [95, 184] });
+});
+
+test.each([
+  [
+    "text without its own element box",
+    row("<span style='display:contents'>sample text</span>"),
+    125,
+    109,
+  ],
+  [
+    "an image map",
+    row(
+      "<img width='600' height='80' usemap='#a' src='" +
+        plain("red") +
+        "'><map name='a'><area shape='rect' coords='0,0,600,80' href='#'></map>",
+    ),
+    120,
+    110,
+  ],
+  [
+    "a pseudo-element",
+    "<style>div::before{display:block;content:'test';width:40px;height:40px}</style>" + row(""),
+    125,
+    105,
+  ],
+  [
+    "a list marker",
+    `<ul><li style='${rowStyle};list-style-position:inside;padding-left:40px;box-sizing:border-box'>item</li></ul>`,
+    145,
+    109,
+  ],
+  [
+    "a first letter",
+    "<style>div{text-indent:40px}div::first-letter{font-size:40px}</style>" + row("A word"),
+    152,
+    121,
+  ],
+  [
+    "a frame's body",
+    `<iframe style='border:0;${rowStyle}' srcdoc='<body style=height:100vh></body>'></iframe>`,
+    180,
+    120,
+  ],
+  [
+    "a frame's root",
+    `<iframe style='border:0;${rowStyle}' srcdoc='<!doctype html>'></iframe>`,
+    180,
+    120,
+  ],
+])("a point on %s shows the enclosing element", async (_name, content, x, y) => {
+  expect((await pointOn(content, x, y)).width).toBe(1360);
+});
+
+test("a point with no enclosing element box shows just its surroundings", async () => {
+  expect((await pointOn("<span style='display:contents'>sample text</span>", 25, 9)).width).toBe(
+    800,
+  );
+});
+
 test("the close picture of a point shows the element that stands there", async () => {
   const image = await draw(page(block("green", 100, 100, 600, 40)), {
     part: "close",

@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { ServerMessage } from "../src/screens/messages.ts";
+import { encodeMessage, type ServerMessage } from "../src/screens/messages.ts";
 import { useMcpHarness } from "../tests/mcpHarness.ts";
 import { connectPeer, type Peer, serveScreens, takeTab } from "./screens-peer.ts";
 
@@ -638,6 +638,26 @@ test("the agent hears of the owner's download when the tab is given back", async
 });
 
 const pageSize = () => ({ width: innerWidth, height: innerHeight });
+
+test("only the last pending fit changes the page during a drag", async () => {
+  const { page, tab, peer, take } = await open();
+  const hold = await take();
+  const widths = [510, 520, 530, 540, 550];
+  const requests = widths.map((width, i) =>
+    encodeMessage({ kind: "fit", id: i + 2, tab, hold, size: { width, height: 600 } }),
+  );
+  peer.socket.write(Buffer.concat(requests));
+  await peer.done(widths.length + 1);
+  const replies = peer.seen.flatMap((m) => (m.kind === "done" && m.to === "fit" ? [m.id] : []));
+  const shown = peer.seen.flatMap((m) =>
+    m.kind === "changed" && m.tab.id === tab && widths.includes(m.tab.width) ? [m.tab.width] : [],
+  );
+  expect({
+    replies,
+    shown: [...new Set(shown)],
+    width: await page.evaluate(() => innerWidth),
+  }).toEqual({ replies: [2, 3, 4, 5, 6], shown: [510, 550], width: 550 });
+});
 
 test("the owner's size holds until it is taken off", async () => {
   const { page, tab, peer, take } = await open();

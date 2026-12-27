@@ -98,8 +98,8 @@ type NodeInfo = {
 
 type Target = { session: CDPSession; root: NodeInfo; owner?: Part };
 type Part = { target: Target; backendNodeId: number };
-type Block = Part & { from: number; to: number; parent?: Block };
-type Copy = { page: Page; main: Target; roots: Part[]; blocks: Block[] };
+type Block = Part & { node: NodeInfo; from: number; to: number; parent?: Block };
+type Copy = { page: Page; main: Target; roots: Part[]; blocks: Block[]; frames: Map<string, Part> };
 
 async function openTarget(session: CDPSession) {
   const { root } = await session.send("DOM.getDocument", { depth: -1, pierce: true });
@@ -108,6 +108,7 @@ async function openTarget(session: CDPSession) {
 
 async function copyTree(page: Page): Promise<Copy> {
   const roots: Part[] = [];
+  const frames = new Map<string, Part>();
   const blocks: Block[] = [];
   const byFrame = new Map<string, Target>();
   const context = page.context();
@@ -127,16 +128,18 @@ async function copyTree(page: Page): Promise<Copy> {
     if (shadowRootType === "user-agent") return;
     const part = { target, backendNodeId };
     if (nodeType === 9 || shadowRootType) roots.push(part);
+    if (frameId && (node.nodeName === "IFRAME" || node.nodeName === "FRAME"))
+      frames.set(frameId, part);
     const source = attributes.findIndex((name, i) => !(i % 2) && name === "data-source");
     if (source >= 0) {
       const [from = NaN, to = from] = (attributes[source + 1] ?? "").split("-").map(Number);
-      parent = { ...part, from, to, parent };
+      parent = { ...part, node, from, to, parent };
       blocks.push(parent);
     }
     for (const child of node.children ?? []) visit(target, child, parent);
     for (const shadow of node.shadowRoots ?? []) visit(target, shadow, parent);
     if (node.contentDocument) visit(target, node.contentDocument, parent);
-    else if (frameId && (node.nodeName === "IFRAME" || node.nodeName === "FRAME")) {
+    else if (frameId && frames.get(frameId) === part) {
       const nested = byFrame.get(frameId);
       if (nested) {
         nested.owner = part;
@@ -146,7 +149,7 @@ async function copyTree(page: Page): Promise<Copy> {
   }
   const main = await openTarget(await context.newCDPSession(page));
   visit(main, main.root);
-  return { page, main, roots, blocks };
+  return { page, main, roots, blocks, frames };
 }
 
 async function settleRoot({ target: { session }, backendNodeId }: Part) {
@@ -321,6 +324,20 @@ async function pictureCoordinates({ main: { session } }: Copy) {
   };
 }
 
+function enclosingElement(this: Node | { element: Element }) {
+  let element: Element | null =
+    this instanceof Element ? this : this instanceof Node ? this.parentElement : this.element;
+  while (element && element !== document.documentElement && element !== document.body) {
+    if (!element.nodeName.startsWith("::")) {
+      const box = element.getBoundingClientRect();
+      if (box.width && box.height) return element;
+    }
+    const root = element.getRootNode();
+    element = element.parentElement ?? (root instanceof ShadowRoot ? root.host : null);
+  }
+  return null;
+}
+
 async function elementAt(copy: Copy, { x, y }: { x: number; y: number }, { width, height }: Size) {
   const { main } = copy;
   const coordinates = await pictureCoordinates(copy);
@@ -328,16 +345,19 @@ async function elementAt(copy: Copy, { x, y }: { x: number; y: number }, { width
     "DOM.getNodeForLocation",
     coordinates.hit(Math.min(x, width - 1), Math.min(y, height - 1)),
   );
-  const { node } = await main.session.send("DOM.describeNode", {
+  const { object } = await main.session.send("DOM.resolveNode", {
     backendNodeId: hit.backendNodeId,
   });
-  if (
-    node.nodeName === "HTML" ||
-    node.nodeName === "BODY" ||
-    (node.nodeName === "svg" && node.frameId)
-  )
-    return;
-  return pictureBox({ target: main, backendNodeId: hit.backendNodeId });
+  const { result } = await main.session.send("Runtime.callFunctionOn", {
+    objectId: object.objectId,
+    functionDeclaration: enclosingElement.toString(),
+  });
+  if (result.subtype !== "node" || !result.objectId) {
+    const frame = copy.frames.get(hit.frameId);
+    return frame && pictureBox(frame);
+  }
+  const { node } = await main.session.send("DOM.describeNode", { objectId: result.objectId });
+  return pictureBox({ target: main, backendNodeId: node.backendNodeId });
 }
 
 async function pictureQuad(target: Target, quad: number[]): Promise<number[]> {
@@ -360,8 +380,12 @@ async function pictureQuad(target: Target, quad: number[]): Promise<number[]> {
   return pictureQuad(outer, translated);
 }
 
-async function pictureBox({ target, backendNodeId }: Part): Promise<Box> {
-  const { model } = await target.session.send("DOM.getBoxModel", { backendNodeId });
+async function pictureBox({ target, backendNodeId }: Part): Promise<Box | undefined> {
+  const model = await target.session.send("DOM.getBoxModel", { backendNodeId }).then(
+    (result) => result.model,
+    () => undefined,
+  );
+  if (!model) return;
   const quad = await pictureQuad(target, model.border);
   const x = quad.filter((_, i) => i % 2 === 0);
   const y = quad.filter((_, i) => i % 2 === 1);
@@ -373,20 +397,35 @@ async function pictureBox({ target, backendNodeId }: Part): Promise<Box> {
   };
 }
 
+async function renderedBox(target: Target, node: NodeInfo): Promise<Box | undefined> {
+  const box = await pictureBox({ target, backendNodeId: node.backendNodeId });
+  if (box || !node.children?.length) return box;
+  const children = await Promise.all(node.children.map((child) => renderedBox(target, child)));
+  const visible = children.filter((child) => !!child);
+  return visible.length ? visible.reduce(union) : undefined;
+}
+
 async function blocksWith(blocks: Block[], { from, to }: { from: number; to: number }) {
-  const matched = blocks.filter((block) => block.from <= to && block.to >= from);
+  const candidates = blocks.filter((block) => block.from <= to && block.to >= from);
+  const rendered = await Promise.all(
+    candidates.map(async (block) => {
+      const box = await renderedBox(block.target, block.node);
+      return box && { block, box };
+    }),
+  );
+  const matched = rendered.filter((match) => !!match);
   const first = new Set<Block>();
   const last = new Set<Block>();
-  for (const block of matched) {
+  for (const { block } of matched) {
     for (let parent = block.parent; parent; parent = parent.parent) {
       const has = (line: number) => block.from <= line && line <= block.to;
       if (has(Math.max(from, parent.from))) first.add(parent);
       if (has(Math.min(to, parent.to))) last.add(parent);
     }
   }
-  const boxes = await Promise.all(
-    matched.filter((block) => !first.has(block) || !last.has(block)).map(pictureBox),
-  );
+  const boxes = matched
+    .filter(({ block }) => !first.has(block) || !last.has(block))
+    .map(({ box }) => box);
   return boxes.length ? boxes.reduce(union) : undefined;
 }
 

@@ -78,6 +78,7 @@ type Queued = {
   context: ScreenContext;
   request: Request;
   passed: AbortController;
+  earlierFits?: number[];
   before?: Promise<void>;
   finish?: () => void;
 };
@@ -109,12 +110,16 @@ async function run(item: Queued) {
       passed.signal,
       () => new ScreenError("cancelled", "The tab is closing."),
     );
-    if (done) context.send(done.message, done.bytes);
+    if (done) {
+      for (const id of item.earlierFits ?? []) context.send({ ...done.message, id });
+      context.send(done.message, done.bytes);
+    }
   } catch (cause) {
     const { code, message } =
       cause instanceof ScreenError
         ? cause
         : new ScreenError("failed", "The browser could not complete this request.");
+    for (const id of item.earlierFits ?? []) context.send({ kind: "error", id, code, message });
     context.send({ kind: "error", id: request.id, code, message });
   } finally {
     finish?.();
@@ -133,6 +138,20 @@ class Requests {
     const key = request.tab;
     const line = this.pending.get(key);
     if (line) {
+      const last = line.at(-1);
+      if (
+        line.length > 1 &&
+        request.kind === "fit" &&
+        request.size &&
+        last?.request.kind === "fit" &&
+        last.request.size &&
+        last.request.hold === request.hold &&
+        last.context.send === context.send
+      ) {
+        (last.earlierFits ??= []).push(last.request.id);
+        last.request = request;
+        return;
+      }
       line.push(item);
       this.interrupt(key, line);
     } else {

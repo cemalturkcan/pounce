@@ -142,6 +142,7 @@ const media = z.object({
   contrast: z.enum(["more", "no-preference"]).nullish(),
 });
 
+const AGENT_SCRIPT = Symbol("agent script");
 const RESTORE_WAIT_MS = 2000;
 
 type Undo = () => Promise<void>;
@@ -179,11 +180,12 @@ export class OwnerAccess {
     const tab = this.manager.tabOf(owner);
     if (tab && (method === "setViewportSize" || method === "emulateMedia"))
       return async (value) => {
-        const undos = this.undosFor(tab);
-        undos.set("display", () => setDisplay(tab.page, this.display));
+        const source = tab.browser === "owner" ? this.display : AGENT_SCRIPT;
+        if (tab.browser === "owner")
+          this.undosFor(tab).set("display", () => setDisplay(tab.page, source));
         await setDisplay(
           tab.page,
-          this.display,
+          source,
           method === "setViewportSize"
             ? { viewport: viewport.parse(value) }
             : { media: media.parse(value ?? {}) },

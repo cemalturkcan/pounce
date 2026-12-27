@@ -339,17 +339,63 @@ test("reset restores the viewport even before Chrome drops the detached session"
   }
 });
 
-test("a script on an agents' tab also releases its own display settings", async () => {
+test("the next script sees the size and media set on an agents' tab", async () => {
   const target = await mcp.deps.manager.openTab("stdio", "agents");
-  const read = () =>
-    target.page.evaluate(() => [innerWidth, innerHeight, matchMedia("print").matches]);
-  const before = await read();
   try {
     await mcp.ok("run_script", {
       tab: target.id,
-      code: `await page.setViewportSize({width:607,height:403});await page.emulateMedia({media:'print'});`,
+      code: "await page.setViewportSize({width:607,height:403});await page.emulateMedia({media:'print'});",
     });
-    expect(await read()).toEqual(before);
+    const next = await mcp.call("run_script", {
+      tab: target.id,
+      code: "return page.evaluate(()=>[innerWidth,innerHeight,matchMedia('print').matches]);",
+    });
+    expect(next.structured?.value, next.text).toEqual([607, 403, true]);
+  } finally {
+    await mcp.deps.manager.closeTab(target.id);
+  }
+});
+
+test("emulate can replace a running script's size without replacing its other choices", async () => {
+  const { page } = mcp.deps.manager.getTab(tab);
+  await mcp.ok("emulate", { tab, viewport: { width: 510, height: 660 }, color_scheme: "light" });
+  const running = script(`await page.setViewportSize({width:911,height:710});
+    await page.emulateMedia({colorScheme:'dark'});
+    await page.evaluate(()=>document.title='resized');
+    await page.waitForFunction(()=>document.title==='release');`);
+  try {
+    await page.waitForFunction(() => document.title === "resized");
+    await mcp.ok("emulate", { tab, viewport: { width: 400, height: 600 } });
+    expect(
+      await page.evaluate(() => [
+        innerWidth,
+        innerHeight,
+        matchMedia("(prefers-color-scheme:dark)").matches,
+      ]),
+    ).toEqual([400, 600, true]);
+  } finally {
+    await page.evaluate(() => (document.title = "release"));
+    await running;
+    await mcp.ok("emulate", { tab, reset: true });
+  }
+});
+
+test("later media settings do not reapply an older viewport", async () => {
+  const target = await mcp.deps.manager.openTab("stdio", "agents");
+  try {
+    await mcp.ok("emulate", { tab: target.id, viewport: { width: 510, height: 660 } });
+    await mcp.ok("run_script", {
+      tab: target.id,
+      code: "await page.setViewportSize({width:911,height:710});await page.emulateMedia({colorScheme:'dark',media:'print'});",
+    });
+    await mcp.ok("emulate", { tab: target.id, color_scheme: "light" });
+    expect(
+      await target.page.evaluate(() => [
+        innerWidth,
+        matchMedia("print").matches,
+        matchMedia("(prefers-color-scheme:light)").matches,
+      ]),
+    ).toEqual([911, true, true]);
   } finally {
     await mcp.deps.manager.closeTab(target.id);
   }

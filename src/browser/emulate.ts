@@ -303,7 +303,6 @@ type EmulationState = {
   real: RealUserAgent;
   session: CDPSession;
   settings: Map<string, string>;
-  media: Media;
   offline: boolean;
   network: keyof typeof NETWORK_PRESETS | "none";
   userAgent?: string;
@@ -357,7 +356,6 @@ async function stateFor(page: Page, profile: ProfileSettings) {
     real,
     session,
     settings: new Map(),
-    media: {},
     offline: false,
     network: "none",
     touch: false,
@@ -496,23 +494,20 @@ export async function emulate(page: Page, input: EmulateInput, profile: ProfileS
   if (input.device !== undefined || input.viewport) state.sizeBefore ??= await windowSize(page);
   if (input.device !== undefined) await applyDevice(state, input.device);
   if (input.viewport) applyViewport(state, input.viewport);
+  const media: Media = {};
   if (input.colorScheme) {
-    state.media.colorScheme = input.colorScheme === "none" ? null : input.colorScheme;
-    if (state.media.colorScheme) settings.set("prefers-color-scheme", state.media.colorScheme);
+    media.colorScheme = input.colorScheme === "none" ? null : input.colorScheme;
+    if (media.colorScheme) settings.set("prefers-color-scheme", media.colorScheme);
     else settings.delete("prefers-color-scheme");
   }
   if (input.reducedMotion) {
-    state.media.reducedMotion = input.reducedMotion === "none" ? null : input.reducedMotion;
-    if (state.media.reducedMotion)
-      settings.set("prefers-reduced-motion", state.media.reducedMotion);
+    media.reducedMotion = input.reducedMotion === "none" ? null : input.reducedMotion;
+    if (media.reducedMotion) settings.set("prefers-reduced-motion", media.reducedMotion);
     else settings.delete("prefers-reduced-motion");
   }
-  if (input.device !== undefined || input.viewport || input.colorScheme || input.reducedMotion)
-    await setDisplay(page, EMULATE, {
-      viewport: state.metrics,
-      touch: state.touch,
-      media: state.media,
-    });
+  if (input.device !== undefined || input.viewport)
+    await setDisplay(page, EMULATE, { viewport: state.metrics, touch: state.touch, media });
+  else if (input.colorScheme || input.reducedMotion) await setDisplay(page, EMULATE, { media });
   if (input.geolocation) {
     const origin = new URL(page.url()).origin;
     if (origin !== "null")

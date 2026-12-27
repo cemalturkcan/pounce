@@ -16,14 +16,6 @@ type Choice = { viewport?: Size | Metrics; media?: Media; touch?: boolean };
 export const EMULATE = Symbol("emulate");
 export const OWNER_FIT = Symbol("fit");
 
-const nativeMedia = {
-  media: null,
-  colorScheme: null,
-  reducedMotion: null,
-  forcedColors: null,
-  contrast: null,
-};
-
 type DriverPage = {
   delegate: {
     _mainFrameSession: { _client: Pick<CDPSession, "send">; _metricsOverride?: Metrics };
@@ -56,47 +48,71 @@ function chromiumDisplay(page: Page) {
   return { session, setMetrics, initial };
 }
 
-function effective(choices: Map<symbol, Choice>, initial?: Metrics) {
-  let metrics = initial;
-  let touch = false;
-  const media: Media = { ...nativeMedia };
-  const apply = ({ viewport, media: features, touch: enabled }: Choice = {}) => {
-    if (viewport) {
-      metrics =
-        "deviceScaleFactor" in viewport
-          ? viewport
-          : {
-              ...viewport,
-              mobile: metrics?.mobile ?? false,
-              deviceScaleFactor: metrics?.deviceScaleFactor ?? 0,
-            };
-    }
-    touch = enabled ?? touch;
-    Object.assign(media, features);
+function choose<Value>(
+  values: Map<symbol, Value>,
+  source: symbol,
+  value: Value | undefined,
+  withdraw: boolean,
+) {
+  if (withdraw || value !== undefined) values.delete(source);
+  if (value !== undefined) values.set(source, value);
+  return values.get(OWNER_FIT) ?? [...values.values()].at(-1);
+}
+
+function preference<Key extends keyof Media>(key: Key) {
+  const values = new Map<symbol, Media[Key]>();
+  return (source: symbol, change?: Choice) =>
+    choose(values, source, change?.media?.[key], !change) ?? null;
+}
+
+function hasScale(size: Size): size is Metrics {
+  return "deviceScaleFactor" in size;
+}
+
+function displayChoices(initial?: Metrics) {
+  const viewports = new Map<symbol, Size | Metrics>();
+  const touches = new Map<symbol, boolean>();
+  const media = preference("media");
+  const colorScheme = preference("colorScheme");
+  const reducedMotion = preference("reducedMotion");
+  const forcedColors = preference("forcedColors");
+  const contrast = preference("contrast");
+  return (source: symbol, change?: Choice) => {
+    const viewport =
+      choose(viewports, source, change?.viewport, !change || "viewport" in change) ?? initial;
+    const device = viewports.get(EMULATE) ?? initial;
+    const defaults = device && hasScale(device) ? device : undefined;
+    const metrics =
+      viewport &&
+      (hasScale(viewport)
+        ? viewport
+        : {
+            ...viewport,
+            mobile: defaults?.mobile ?? false,
+            deviceScaleFactor: defaults?.deviceScaleFactor ?? 0,
+          });
+    return {
+      metrics,
+      touch: choose(touches, source, change?.touch, !change) ?? false,
+      media: {
+        media: media(source, change),
+        colorScheme: colorScheme(source, change),
+        reducedMotion: reducedMotion(source, change),
+        forcedColors: forcedColors(source, change),
+        contrast: contrast(source, change),
+      },
+    };
   };
-  apply(choices.get(EMULATE));
-  for (const [source, choice] of choices)
-    if (source !== EMULATE && source !== OWNER_FIT) apply(choice);
-  apply(choices.get(OWNER_FIT));
-  return { metrics, media, touch };
 }
 
 function pageDisplay(page: Page) {
   const { session, setMetrics, initial } = chromiumDisplay(page);
-  const choices = new Map<symbol, Choice>();
-  let shown = effective(choices, initial);
+  const chooseDisplay = displayChoices(initial);
+  let shown = chooseDisplay(EMULATE);
   let turn = Promise.resolve();
 
   async function apply(source: symbol, change?: Choice) {
-    const previous = choices.get(source);
-    if (change)
-      choices.set(source, {
-        ...previous,
-        ...change,
-        media: { ...previous?.media, ...change.media },
-      });
-    else choices.delete(source);
-    const next = effective(choices, initial);
+    const next = chooseDisplay(source, change);
     if (isDeepStrictEqual(shown, next)) return;
     if (!isDeepStrictEqual(shown.metrics, next.metrics)) {
       await setMetrics(next.metrics);
@@ -111,6 +127,7 @@ function pageDisplay(page: Page) {
     }
     if (!isDeepStrictEqual(shown.media, next.media)) await page.emulateMedia(next.media);
     shown = next;
+    if (source === OWNER_FIT && change) return;
     await withDeadline(
       session.send("Page.captureScreenshot", {
         format: "jpeg",
