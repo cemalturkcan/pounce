@@ -16,7 +16,7 @@ import {
 } from "../shared/output.ts";
 import type { ScriptOutcome } from "./host.ts";
 import { runScript, type ScriptDeps, type ScriptError, scriptErrorOf } from "./run.ts";
-import { ORPHANED_OWNER, type Tab } from "../browser/tab.ts";
+import { ORPHANED_OWNER, type QueuedScript, type Tab } from "../browser/tab.ts";
 
 const RECENT_LOG_LINES = 15;
 const FINISHED_JOB_LIMIT = 50;
@@ -177,8 +177,24 @@ export class JobRunner {
     const onTabClose = () => {
       if (job.state === "queued") void tabClosed();
     };
-    const close = () => {
+    const queued: QueuedScript = {
+      owner,
+      end: () => {
+        if (job.state === "queued")
+          void end(
+            "failed",
+            new ToolError(
+              `Job ${id} was stopped before it started because its session's tabs were closed.`,
+            ),
+          );
+      },
+    };
+    const leaveQueue = () => {
       tab?.page.off("close", onTabClose);
+      tab?.queuedScripts?.delete(queued);
+    };
+    const close = () => {
+      leaveQueue();
       endWork();
       job.endedAt = Date.now();
       logEvent(
@@ -204,7 +220,7 @@ export class JobRunner {
         .finally(close);
 
     const run = () => {
-      tab?.page.off("close", onTabClose);
+      leaveQueue();
       job.state = "running";
       job.ahead = undefined;
       job.startedAt = Date.now();
@@ -246,7 +262,10 @@ export class JobRunner {
       { once: true },
     );
 
-    tab?.page.once("close", onTabClose);
+    if (tab) {
+      tab.page.once("close", onTabClose);
+      (tab.queuedScripts ??= new Set()).add(queued);
+    }
     const turn = (line ? line.turn.then(() => prepared) : prepared)
       .then(take)
       .catch(() => undefined);
@@ -262,7 +281,7 @@ export class JobRunner {
       await prepared;
     } catch (cause) {
       job.state = "failed";
-      tab?.page.off("close", onTabClose);
+      leaveQueue();
       this.jobs.delete(id);
       endWork();
       ended.resolve();

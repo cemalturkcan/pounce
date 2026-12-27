@@ -1,8 +1,11 @@
 import { once } from "node:events";
-import { chmodSync, lstatSync, mkdirSync, unlinkSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, rmSync, unlinkSync } from "node:fs";
 import { createConnection, createServer, type Socket } from "node:net";
 import path from "node:path";
 import type { BrowserManager } from "../browser/manager.ts";
+import { untilAborted } from "../shared/async.ts";
+import { logEvent } from "../log/logger.ts";
+import { writeStderr } from "../log/stderr.ts";
 import {
   encodeMessage,
   PROTOCOL_VERSION,
@@ -26,7 +29,7 @@ import { sound } from "./sound.ts";
 import { sizes } from "./sizes.ts";
 import { answerAsks } from "./asks.ts";
 import { hand } from "./hand.ts";
-import { interruptSecret, secret } from "./secret.ts";
+import { secret } from "./secret.ts";
 import { ownerTabs } from "./owner-tabs.ts";
 
 function dispatch(context: ScreenContext, request: Request): Answer | Promise<Answer> {
@@ -74,6 +77,7 @@ function dispatch(context: ScreenContext, request: Request): Answer | Promise<An
 type Queued = {
   context: ScreenContext;
   request: Request;
+  passed: AbortController;
   before?: Promise<void>;
   finish?: () => void;
 };
@@ -91,12 +95,21 @@ function orderView(views: Map<number, Promise<void>>, view: number) {
   };
 }
 
-async function run({ context, request, before, finish }: Queued) {
+async function answer({ context, request, before }: Queued) {
+  if (before) await before;
+  if ("view" in request && context.signal.aborted) return;
+  return dispatch(context, request);
+}
+
+async function run(item: Queued) {
+  const { context, request, passed, finish } = item;
   try {
-    if (before) await before;
-    if ("view" in request && context.signal.aborted) return;
-    const { message, bytes } = await dispatch(context, request);
-    context.send(message, bytes);
+    const done = await untilAborted(
+      answer(item),
+      passed.signal,
+      () => new ScreenError("cancelled", "The tab is closing."),
+    );
+    if (done) context.send(done.message, done.bytes);
   } catch (cause) {
     const { code, message } =
       cause instanceof ScreenError
@@ -108,11 +121,13 @@ async function run({ context, request, before, finish }: Queued) {
   }
 }
 
+const TAKE_ENDS_MS = 1000;
+
 class Requests {
   private readonly pending = new Map<string, Queued[]>();
 
   queue(context: ScreenContext, request: Request, views: Map<number, Promise<void>>) {
-    const item: Queued = { context, request };
+    const item: Queued = { context, request, passed: new AbortController() };
     if ("view" in request) Object.assign(item, orderView(views, request.view));
     if (!("tab" in request) || request.kind === "expect") return void run(item);
     const key = request.tab;
@@ -128,17 +143,18 @@ class Requests {
   }
 
   private interrupt(key: string, line: Queued[]) {
-    const first = line[0];
-    if (first?.request.kind !== "take" && first?.request.kind !== "secret") return;
-    const closingOnly = first.request.kind === "secret";
-    const passes = closingOnly ? ["close"] : ["give", "take", "close"];
+    const [first] = line;
+    if (!first || first.request.kind === "close") return;
+    const taking = first.request.kind === "take";
+    const passes = taking ? ["give", "take", "close"] : ["close"];
     const at = line.findIndex(({ request }, index) => index > 0 && passes.includes(request.kind));
     if (at < 0) return;
     if (at > 1) line.splice(1, 0, ...line.splice(at, 1));
+    const closing = line[1]?.request.kind === "close";
     const tab = first.context.manager.peekTab(key);
-    if (!tab) return;
-    if (closingOnly) interruptSecret(tab);
-    else interruptTake(tab, line[1]?.request.kind === "close");
+    if (taking && tab) interruptTake(tab, closing);
+    if (closing && taking) setTimeout(() => first.passed.abort(), TAKE_ENDS_MS);
+    else if (closing) first.passed.abort();
   }
 
   private async drain(key: string, line: Queued[]): Promise<void> {
@@ -228,15 +244,27 @@ function preparePath(runtime: string, override: string | undefined) {
   if (!path.isAbsolute(file) || path.resolve(file) !== file || !file.startsWith(folder + path.sep))
     throw new Error("The screens socket must be below XDG_RUNTIME_DIR.");
   const uid = process.getuid?.();
-  let dir = folder;
-  for (const part of ["", ...path.relative(folder, path.dirname(file)).split(path.sep)]) {
-    dir = path.join(dir, part);
-    if (part) mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const home = path.dirname(file);
+  const steps = path.relative(folder, home).split(path.sep).filter(Boolean);
+  for (const depth of [folder, ...steps].keys()) {
+    const dir = path.join(folder, ...steps.slice(0, depth));
+    if (depth > 0) mkdirSync(dir, { recursive: true, mode: 0o700 });
     const info = lstatSync(dir);
-    if (!info.isDirectory() || info.uid !== uid || (info.mode & 0o077) !== 0)
-      throw new Error("The screens socket requires a private runtime directory.");
+    if (!info.isDirectory() || info.uid !== uid)
+      throw new UnusableFolder(`${dir} is not a folder of this user`);
+    if (info.mode & (dir === home ? 0o077 : 0o022))
+      throw new UnusableFolder(
+        `other users can ${dir === home ? "reach" : "write to"} the folder ${dir}`,
+      );
   }
   return file;
+}
+
+class UnusableFolder extends Error {}
+
+function unusable(cause: Error) {
+  if (cause instanceof UnusableFolder) return true;
+  return "code" in cause && cause.code !== "EADDRINUSE";
 }
 
 async function reclaim(file: string) {
@@ -265,6 +293,20 @@ export async function startScreens(
 ) {
   const { XDG_RUNTIME_DIR: runtime } = process.env;
   if (!runtime || !path.isAbsolute(runtime)) return;
+  try {
+    return await listen(runtime, manager, hasSession);
+  } catch (cause) {
+    if (!(cause instanceof Error) || !unusable(cause)) throw cause;
+    writeStderr(`pounce runs without its screens socket: ${cause.message}`);
+    logEvent("screens_unavailable", { error: cause.message }, "warn");
+  }
+}
+
+async function listen(
+  runtime: string,
+  manager: BrowserManager,
+  hasSession: (session: string) => boolean,
+) {
   const file = preparePath(runtime, manager.config.screensSocket);
   await reclaim(file);
   const listeners = new Set<Send>();
@@ -292,5 +334,6 @@ export async function startScreens(
   return () => {
     for (const socket of sockets) socket.destroy();
     server.close();
+    rmSync(file, { force: true });
   };
 }

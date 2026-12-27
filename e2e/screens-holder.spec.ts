@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { z } from "zod";
 import { evaluateMain } from "../src/browser/evaluate.ts";
+import type { TurpMessage } from "../src/screens/messages.ts";
+import { sleep } from "../src/shared/async.ts";
 import { useMcpHarness } from "../tests/mcpHarness.ts";
 import { startFixture, type Fixture } from "./fixture.ts";
 import { connectPeer, serveScreens, takeTab } from "./screens-peer.ts";
@@ -129,6 +131,69 @@ test("closing a blocked tab cancels the unconfirmed take", async () => {
   expect(await peer.done(1)).toMatchObject({ kind: "error", id: 1, code: "cancelled" });
   expect(await peer.done(2)).toMatchObject({ kind: "done", to: "close" });
   await pending;
+});
+
+const WAITING: ((tab: string, hold: number) => TurpMessage)[] = [
+  (tab) => ({ kind: "give", tab, id: 2 }),
+  (tab, hold) => ({ kind: "copy", tab, hold, id: 2 }),
+  (tab, hold) => ({ kind: "fit", tab, hold, id: 2, size: { width: 500, height: 400 } }),
+  (tab, hold) => ({ kind: "go", tab, hold, id: 2, to: "reload" }),
+];
+
+test.each(WAITING.map((request) => [request("", 1).kind, request] as const))(
+  "closing a hung tab passes its waiting %s",
+  async (_, request) => {
+    const { peer, tab, page, take } = await open();
+    const hold = await take();
+    await page.evaluate(() => {
+      setTimeout(() => {
+        for (;;);
+      }, 0);
+    });
+    await sleep(200);
+    peer.send(request(tab, hold));
+    await sleep(200);
+    peer.send({ kind: "close", tab, id: 3 });
+    expect(await peer.done(2)).toMatchObject({ kind: "error", id: 2, code: "cancelled" });
+    expect(await peer.done(3)).toMatchObject({ kind: "done", to: "close", id: 3 });
+    expect((await connect()).tabs.find((t) => t.id === tab)).toBeUndefined();
+  },
+);
+
+test("closing a hung tab ends a take whose popup hangs with it", async () => {
+  const { peer, tab, page, pending } = await stuck();
+  await page.evaluate(() => void window.open("/doc"));
+  const popup = await peer.next((m) => m.kind === "opened" && m.tab.opened.by === "page");
+  if (popup.kind !== "opened") throw new Error("No popup");
+  await page.evaluate(() => {
+    setTimeout(() => {
+      for (;;);
+    }, 0);
+  });
+  await sleep(200);
+  peer.send({ kind: "close", tab, id: 2 });
+  expect(await peer.done(1)).toMatchObject({ kind: "error", id: 1, code: "cancelled" });
+  expect(await peer.done(2)).toMatchObject({ kind: "done", to: "close", id: 2 });
+  peer.send({ kind: "close", tab: popup.tab.id, id: 3 });
+  expect(await peer.done(3)).toMatchObject({ kind: "done", to: "close", id: 3 });
+  await pending;
+});
+
+test("another connection closes a tab whose give hangs", async () => {
+  const { peer, tab, page, take } = await open();
+  await take();
+  await page.evaluate(() => {
+    setTimeout(() => {
+      for (;;);
+    }, 0);
+  });
+  await sleep(200);
+  peer.send({ kind: "give", tab, id: 2 });
+  await sleep(200);
+  peer.socket.destroy();
+  const again = await connect();
+  again.send({ kind: "close", tab, id: 1 });
+  expect(await again.done(1)).toMatchObject({ kind: "done", to: "close", id: 1 });
 });
 
 test("a held screen is unavailable also through lists, other sessions and scripts without a tab", async () => {

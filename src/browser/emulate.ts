@@ -474,7 +474,7 @@ function noteViewport(state: EmulationState) {
   else state.settings.delete("viewport");
 }
 
-async function windowSize(page: Page): Promise<Size> {
+export async function windowSize(page: Page): Promise<Size> {
   return (
     page.viewportSize() ??
     page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }))

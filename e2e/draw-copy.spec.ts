@@ -283,6 +283,134 @@ test("what fades in is drawn as it stands at the end", async () => {
   expect(pixel(image, 5, 5)).toEqual(RED);
 });
 
+const svg = (attributes: string, body = "<rect width='40' height='30' fill='blue'/>") =>
+  "<svg xmlns='http://www.w3.org/2000/svg' " + attributes + ">" + body + "</svg>";
+
+const moving = (steps: string, look: string) =>
+  "<style>@keyframes in{" + steps + "}.moving{animation:in 60s both;" + look + "}</style>";
+
+test("a page without a height is as high as it is once it has grown", async () => {
+  const image = await draw(
+    page(
+      "<div class='moving'></div>",
+      moving("from{height:100px}to{height:800px}", "background:red"),
+    ),
+    { height: null },
+  );
+  expect(size(image)).toEqual({ width: 800, height: 800 });
+  expect(boundsOf(image, RED)).toEqual({ x: [0, 799], y: [0, 799] });
+});
+
+test("a part that grows without end is measured as it stands without its movement", async () => {
+  const image = await draw(
+    page(
+      "<div class='moving'></div>",
+      moving(
+        "from{height:300px}to{height:800px}",
+        "height:200px;animation-iteration-count:infinite",
+      ),
+    ),
+    { height: null },
+  );
+  expect(size(image)).toEqual({ width: 800, height: 200 });
+});
+
+test("what the height of the picture sets moving is drawn at its end", async () => {
+  const image = await draw(
+    page(
+      "<div class='grows'></div>",
+      "<style>.grows{height:300px;width:100px;background:red;transition:width 60s}" +
+        "@media (min-height:200px){.grows{width:500px}}</style>",
+    ),
+    { height: null, mark: { type: "point", x: 0.5, y: 0.5 }, part: "close" },
+  );
+  const { x } = boundsOf(image, RED);
+  expect(x[1] - x[0] + 1).toBe(1000);
+});
+
+test("the close picture of a sliding part shows all of it at its end", async () => {
+  const image = await draw(
+    page(
+      "<div class='moving'></div>",
+      moving(
+        "from{transform:translateX(-700px)}to{transform:none}",
+        "position:absolute;left:100px;top:100px;width:600px;height:40px;background:green",
+      ),
+    ),
+    { part: "close", mark: { type: "point", x: 0.2, y: 0.2 } },
+  );
+  const { x } = boundsOf(image, GREEN);
+  expect(x[1] - x[0] + 1).toBe(1200);
+});
+
+test("the line stands around lines that slide in where they end", async () => {
+  const image = await draw(
+    page(
+      "<p class='moving' data-source='3'></p>",
+      moving(
+        "from{transform:translateY(-200px)}to{transform:none}",
+        "margin:300px 50px 0;height:40px;background:blue",
+      ),
+    ),
+    { mark: { type: "lines", from: 3, to: 3 } },
+  );
+  expect(boundsOf(image, BLUE)).toEqual({ x: [50, 749], y: [300, 339] });
+  expect(boundsOf(image, MARK)).toEqual({ x: [45, 754], y: [295, 344] });
+});
+
+test("an SVG that moves by itself is marked and drawn at its end", async () => {
+  const bar =
+    "<rect x='0' y='50' width='600' height='40' fill='blue'>" +
+    "<animate attributeName='x' from='-500' to='50' dur='60s' fill='freeze'/></rect>";
+  const image = await draw(svg("width='800' height='600'", bar), {
+    content: "svg",
+    part: "close",
+    mark: { type: "point", x: 0.7, y: 0.1 },
+  });
+  const { x } = boundsOf(image, BLUE);
+  expect(x[1] - x[0] + 1).toBe(1200);
+});
+
+test("an SVG that moves without end is drawn as it stands without its movement", async () => {
+  const bar =
+    "<rect x='50' y='50' width='60' height='40' fill='blue'>" +
+    "<animate attributeName='x' from='300' to='500' dur='1s' repeatCount='indefinite'/></rect>";
+  const image = await draw(svg("width='800' height='600'", bar), { content: "svg" });
+  expect(boundsOf(image, BLUE).x).toEqual([50, 109]);
+});
+
+const plain = (colour: string) =>
+  "data:image/svg+xml," +
+  encodeURIComponent(
+    svg("width='800' height='600'", "<rect width='800' height='600' fill='" + colour + "'/>"),
+  );
+
+test.each([
+  [
+    "a style for sharp screens",
+    page(
+      "",
+      "<style>body{background:red}@media (min-resolution:2dppx){body{background:blue}}</style>",
+    ),
+  ],
+  [
+    "a picture for sharp screens",
+    page(
+      '<div style="height:600px;background:image-set(url(&quot;' +
+        plain("red") +
+        "&quot;) 1x,url(&quot;" +
+        plain("blue") +
+        '&quot;) 2x)"></div>',
+    ),
+  ],
+])("the close picture does not take %s", async (_name, content) => {
+  const mark = { type: "point", x: 0.5, y: 0.5 } as const;
+  const whole = await draw(content, { mark });
+  const close = await draw(content, { mark, part: "close" });
+  expect(pixel(whole, 400, 300)).toEqual(RED);
+  expect(pixel(close, close.width / 2, close.height / 2)).toEqual(RED);
+});
+
 test("the line stands around the area and covers none of it", async () => {
   const image = await draw(page(block("green", 80, 60, 160, 120)), {
     mark: { type: "area", x: 0.1, y: 0.1, width: 0.2, height: 0.2 },
@@ -387,9 +515,6 @@ test("a picture without a size is drawn in its own", async () => {
   expect(size(image)).toEqual({ width: 30, height: 20 });
   expect(boundsOf(image, BLUE)).toEqual({ x: [0, 29], y: [0, 19] });
 });
-
-const svg = (attributes: string, body = "<rect width='40' height='30' fill='blue'/>") =>
-  "<svg xmlns='http://www.w3.org/2000/svg' " + attributes + ">" + body + "</svg>";
 
 test.each([
   ["width='40' height='30'", null, { width: 40, height: 30 }],

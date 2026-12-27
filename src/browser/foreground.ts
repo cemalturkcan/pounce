@@ -1,12 +1,20 @@
 import { runCommand } from "../cli/process.ts";
 import { once } from "node:events";
-import { chmodSync } from "node:fs";
+import { chmodSync, readFileSync, rmSync } from "node:fs";
 import { connect, createServer, type Socket } from "node:net";
 import { pipeline, Transform } from "node:stream";
 import type { BrowserContext, CDPSession, Page } from "playwright-core";
 import { logEvent } from "../log/logger.ts";
 import { TIMED_OUT, withDeadline } from "../shared/async.ts";
 import { messageOf, ToolError } from "../shared/errors.ts";
+import {
+  COOKIE_NAME,
+  copyAuthority,
+  displaySocket,
+  freeDisplay,
+  leftBehind,
+  privateFile,
+} from "./displays.ts";
 import { UNCLAIMED_OWNER } from "./tab.ts";
 
 const WORLD = "web-agent-foreground";
@@ -168,7 +176,7 @@ export async function ownerWindow(context: BrowserContext, session: CDPSession) 
   ]);
   const { windowId } = await session.send("Browser.getWindowForTarget", { targetId });
   await session.send("Browser.setWindowBounds", { windowId, bounds: { windowState: "minimized" } });
-  return { keeper, windowId };
+  return { keeper, windowId, targetId };
 }
 
 const X_INTERN_ATOM = 16;
@@ -271,47 +279,81 @@ function windowConnection(client: Socket, display: string, acting: () => boolean
 }
 
 export async function backgroundDisplay(
-  display: string | undefined,
-  number: number,
+  env: Record<string, string>,
+  folder: string,
   acting: () => boolean,
 ) {
-  const source = /^:(\d+)(?:\.\d+)?$/.exec(display ?? "")?.[1];
+  const source = /^:(\d+)(?:\.\d+)?$/.exec(env.DISPLAY ?? "")?.[1];
   if (!source) throw new ToolError("The owner's window needs a local X11 display.");
-  const path = `/tmp/.X11-unix/X${number}`;
+  const number = freeDisplay();
+  const path = displaySocket(number);
+  const authority = copyAuthority(env, source, folder, number);
   const server = createServer((client) =>
-    windowConnection(client, `/tmp/.X11-unix/X${source}`, acting),
+    windowConnection(client, displaySocket(Number(source)), acting),
   );
-  const ready = once(server, "listening");
-  server.listen(path);
-  await ready;
+  const stop = () => {
+    server.close();
+    rmSync(authority.file, { force: true });
+  };
   try {
+    const ready = once(server, "listening");
+    server.listen(path);
+    await ready;
     chmodSync(path, 0o600);
   } catch (cause) {
-    server.close();
+    stop();
     throw cause;
   }
-  return { display: `:${number}`, stop: () => server.close() };
+  return {
+    display: `:${number}`,
+    authority: authority.entries.length ? authority.file : undefined,
+    stop,
+  };
 }
 
-export async function hyprlandWindow(signature: string) {
-  const name = "pounce-" + crypto.randomUUID();
-  const handle = "_G[" + JSON.stringify(name) + "]";
-  const apply = async (code: string) => {
-    const result = await runCommand(["hyprctl", "-i", signature, "eval", code]);
-    return result.code === 0 && result.stdout.trim() === "ok";
-  };
-  const created = await apply(
-    `${handle}=hl.window_rule({name="${name}", match={class="^${name}$"},workspace="special:${name} silent",float=true})`,
+async function inHyprland(signature: string, code: string) {
+  const result = await runCommand(["hyprctl", "-i", signature, "eval", code]);
+  return result.code === 0 && result.stdout.trim() === "ok";
+}
+
+const ruleHandle = (name: string) => "_G[" + JSON.stringify(name) + "]";
+
+async function disableRule(signature: string, name: string) {
+  const handle = ruleHandle(name);
+  const disabled = await inHyprland(
+    signature,
+    `if ${handle} then ${handle}:set_enabled(false); ${handle}=nil end`,
   );
-  if (!created)
+  if (!disabled) logEvent("hyprland_rule_disable_failed", { name }, "warn");
+  return disabled;
+}
+
+export async function clearHyprlandRules(folder: string, current: string | undefined) {
+  await Promise.all(
+    leftBehind(folder, "hyprland").map(async ({ id, file }) => {
+      const signature = readFileSync(file, "utf8");
+      if ((await disableRule(signature, "pounce-" + id)) || signature !== current)
+        rmSync(file, { force: true });
+    }),
+  );
+}
+
+export async function hyprlandWindow(signature: string, folder: string) {
+  const id = crypto.randomUUID();
+  const name = "pounce-" + id;
+  const record = privateFile(folder, "hyprland-" + id, signature);
+  const created = await inHyprland(
+    signature,
+    `${ruleHandle(name)}=hl.window_rule({name="${name}", match={class="^${name}$"},workspace="special:${name} silent",float=true})`,
+  );
+  if (!created) {
+    rmSync(record, { force: true });
     throw new ToolError("Could not put the owner's browser on a background workspace in Hyprland.");
+  }
   return {
     name,
     stop: async () => {
-      const disabled = await apply(
-        `if ${handle} then ${handle}:set_enabled(false); ${handle}=nil end`,
-      );
-      if (!disabled) logEvent("hyprland_rule_disable_failed", { name }, "warn");
+      if (await disableRule(signature, name)) rmSync(record, { force: true });
     },
   };
 }
@@ -352,7 +394,14 @@ const keySymbols = new Map(
   }),
 );
 
+export type AgentScreen = { number: number; cookie: Buffer };
+
+function paddedBytes(bytes: Buffer) {
+  return Buffer.concat([bytes, Buffer.alloc(padded(bytes.length) - bytes.length)]);
+}
+
 export class AgentDisplay {
+  private readonly cookie: Buffer;
   private readonly socket: Socket;
   private readonly stream: AsyncIterator<Buffer>;
   private pending: Buffer = Buffer.alloc(0);
@@ -363,13 +412,14 @@ export class AgentDisplay {
   private readonly keys = new Map<number, { code: number; shift: boolean }>();
   private answered: Promise<unknown> = Promise.resolve();
 
-  private constructor(display: string) {
-    this.socket = connect("/tmp/.X11-unix/X" + display.slice(1));
+  private constructor({ number, cookie }: AgentScreen) {
+    this.cookie = cookie;
+    this.socket = connect(displaySocket(number));
     this.stream = this.socket[Symbol.asyncIterator]();
   }
 
-  static async open(display: string) {
-    const client = new AgentDisplay(display);
+  static async open(screen: AgentScreen) {
+    const client = new AgentDisplay(screen);
     try {
       await client.start();
       return client;
@@ -405,7 +455,10 @@ export class AgentDisplay {
     const setup = Buffer.alloc(12);
     setup[0] = 0x6c;
     setup.writeUInt16LE(11, 2);
-    this.socket.write(setup);
+    const name = Buffer.from(COOKIE_NAME);
+    setup.writeUInt16LE(name.length, 6);
+    setup.writeUInt16LE(this.cookie.length, 8);
+    this.socket.write(Buffer.concat([setup, paddedBytes(name), paddedBytes(this.cookie)]));
     const prefix = await this.read(8);
     if (prefix[0] !== X_REPLY) throw new Error("The agents' display refused the connection.");
     const info = await this.read(4 * prefix.readUInt16LE(6));

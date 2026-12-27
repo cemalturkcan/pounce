@@ -1,7 +1,7 @@
 import { unlessDialog } from "../browser/dialogs.ts";
 import type { Browser, Worker } from "playwright-core";
 import { z } from "zod";
-import { AgentDisplay, nextFrame } from "../browser/foreground.ts";
+import { AgentDisplay, nextFrame, type AgentScreen } from "../browser/foreground.ts";
 import { agentDisplays } from "../browser/launch.ts";
 import type { BrowserManager } from "../browser/manager.ts";
 import { type Tab, UNCLAIMED_OWNER } from "../browser/tab.ts";
@@ -195,7 +195,7 @@ class JobWindow {
   readonly manager: BrowserManager;
   readonly browser: Browser;
   readonly tab: Tab;
-  readonly display: string;
+  readonly display: AgentScreen;
   readonly frame: Frame;
   readonly silent: (cause: Error) => void;
   readonly freeze: () => void;
@@ -217,7 +217,7 @@ class JobWindow {
     manager: BrowserManager,
     tab: Tab,
     browser: Browser,
-    display: string,
+    display: AgentScreen,
     frame: Frame,
     silent: (cause: Error) => void,
     freeze: () => void,

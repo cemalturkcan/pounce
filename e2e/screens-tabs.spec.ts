@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { once } from "node:events";
 import { createConnection, type Socket } from "node:net";
-import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -23,7 +23,7 @@ import { startFixture, type Fixture } from "./fixture.ts";
 import { openedTab } from "./tools-harness.ts";
 import hello from "../tests/screens-socket/turp-hello.json" with { type: "json" };
 import keep from "../tests/screens-socket/turp-keep.json" with { type: "json" };
-import { healthy, type SpawnedDaemon, spawnDaemon } from "../tests/daemon.ts";
+import { healthy, heldPort, type SpawnedDaemon, spawnDaemon } from "../tests/daemon.ts";
 
 let workDir: string;
 let daemon: SpawnedDaemon;
@@ -40,6 +40,8 @@ async function connect() {
   if (!transport.sessionId) throw new Error("No MCP session");
   return { client, transport, session: transport.sessionId };
 }
+
+type Connection = Awaited<ReturnType<typeof connect>>;
 
 async function start() {
   daemon = await spawnDaemon(workDir, { XDG_RUNTIME_DIR: workDir });
@@ -389,6 +391,81 @@ test("a malformed frame ends only its own connection", async () => {
   await stopped;
   expect((await screens()).tabs).toEqual([]);
 });
+
+const backgroundJob = async (client: Client, tab: string, code: string) =>
+  /background job (j\d+)/.exec(
+    await okTool(client, "run_script", { tab, background: true, code }),
+  )?.[1] ?? "";
+
+test.each([
+  ["close_session_tabs", ({ client }: Connection) => okTool(client, "close_session_tabs")],
+  ["DELETE", ({ transport }: Connection) => transport.terminateSession()],
+])("a script queued on a kept tab never starts after %s", async (_, end) => {
+  const session = await connect();
+  const { tab, peer } = await keptTab(session.client);
+  await backgroundJob(session.client, tab, "await sleep(600000);");
+  const queued = await backgroundJob(
+    session.client,
+    tab,
+    "await page.evaluate(() => { document.title = 'Queued script ran'; });",
+  );
+  await end(session);
+  const { client } = await connect();
+  const ended = await okTool(client, "run_script", { job: queued, wait: true, timeout_ms: 5000 });
+  expect(ended).toContain(`${queued} failed `);
+  expect((await screens()).tabs).toMatchObject([{ id: tab, title: "Fixture Doc" }]);
+  peer.send({ kind: "close", tab, id: 1 });
+  await peer.until("done");
+});
+
+test("a daemon that finds its port taken leaves no screens socket behind", async () => {
+  const held = heldPort();
+  const runtime = path.join(workDir, "taken-port");
+  await mkdir(runtime, { mode: 0o700 });
+  const second = await spawnDaemon(path.join(workDir, "taken-port-data"), {
+    XDG_RUNTIME_DIR: runtime,
+    WEB_AGENT_DAEMON_PORT: String(held.port),
+  });
+  held.stop(true);
+  expect(second.process.exitCode).toBe(1);
+  expect(await readdir(path.join(runtime, "pounce"))).toEqual([]);
+});
+
+const RUNTIME_FOLDERS: [string, (runtime: string) => Promise<void>, boolean][] = [
+  ["others can read", (runtime) => chmod(runtime, 0o755), true],
+  ["others can write to", (runtime) => chmod(runtime, 0o777), false],
+  ["is missing", (runtime) => rmdir(runtime), false],
+  ["cannot be written to", (runtime) => chmod(runtime, 0o500), false],
+  [
+    "has a pounce folder others can read",
+    async (runtime) => {
+      await mkdir(path.join(runtime, "pounce"));
+      await chmod(path.join(runtime, "pounce"), 0o755);
+    },
+    false,
+  ],
+];
+
+test.each(RUNTIME_FOLDERS)(
+  "a daemon starts with a runtime folder that %s",
+  async (_, prepare, served) => {
+    const runtime = await mkdtemp(path.join(workDir, "runtime-"));
+    await prepare(runtime);
+    const own = await spawnDaemon(path.join(runtime + "-data"), { XDG_RUNTIME_DIR: runtime });
+    try {
+      expect(await healthy(own.port), own.stderr()).toBe(true);
+      const socket = await stat(path.join(runtime, "pounce", "screens.sock")).catch(
+        () => undefined,
+      );
+      expect({
+        served: socket?.isSocket() ?? false,
+        told: own.stderr().includes("runs without its screens socket"),
+      }).toEqual({ served, told: !served });
+    } finally {
+      await own.stop();
+    }
+  },
+);
 
 test("a repeated request id cannot undo a confirmed change", async () => {
   const { client, transport } = await connect();

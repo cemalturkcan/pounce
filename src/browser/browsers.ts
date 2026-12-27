@@ -72,7 +72,7 @@ async function addressesOf(host: string) {
   return found.map(({ address }) => address);
 }
 
-async function publicAddress(input: string) {
+export async function publicAddress(input: string) {
   const host = webHost(input);
   if (host === undefined || localName(host)) return false;
   const addresses = await addressesOf(host);
@@ -90,25 +90,6 @@ export async function checkAddress(browser: BrowserName, url: string, selfMade =
     throw new ToolError(
       "Use the agents' browser for local, self-made or test pages. The owner's browser requires a public web address.",
     );
-}
-
-export async function guardDocuments(session: CDPSession, managed: (id: string) => boolean) {
-  async function personalTab(targetId: string) {
-    if (managed(targetId)) return false;
-    const info = await session.send("Target.getTargetInfo", { targetId }).catch(() => undefined);
-    return info?.targetInfo.type === "page" && !info.targetInfo.openerId;
-  }
-  session.on("Fetch.requestPaused", ({ requestId, request, frameId }) => {
-    void publicAddress(request.url)
-      .then((allowed) => allowed || personalTab(frameId))
-      .then((allowed) =>
-        allowed
-          ? session.send("Fetch.continueRequest", { requestId })
-          : session.send("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" }),
-      )
-      .catch(() => undefined);
-  });
-  await session.send("Fetch.enable", { patterns: [{ resourceType: "Document" }] });
 }
 
 export function stopPopupDocument() {

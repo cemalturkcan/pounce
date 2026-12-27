@@ -307,37 +307,45 @@ export async function startDaemon(
   }
 
   const stopScreens = await startScreens(manager, (id) => sessions.has(id));
-  const httpServer = Bun.serve({
-    hostname: config.host,
-    port: config.port,
-    reusePort: false,
-    idleTimeout: IDLE_TIMEOUT_S,
-    development: false,
-    fetch: async (request) => {
-      let pathname: string | undefined;
-      try {
-        const refusal = refuseForeign(request);
-        if (refusal) return refusal;
-        pathname = new URL(request.url).pathname;
-        return await handle(request, pathname);
-      } catch (cause) {
-        const tooLarge = cause instanceof BodyTooLargeError;
-        const status = tooLarge ? 413 : 500;
-        logEvent(
-          "http_error",
-          {
-            method: request.method,
-            path: pathname,
-            status,
-            error: messageOf(cause),
-            stack: cause instanceof Error && !tooLarge ? cause.stack : undefined,
-          },
-          tooLarge ? "warn" : "error",
-        );
-        return json(status, { error: messageOf(cause) });
-      }
-    },
-  });
+  const listen = () =>
+    Bun.serve({
+      hostname: config.host,
+      port: config.port,
+      reusePort: false,
+      idleTimeout: IDLE_TIMEOUT_S,
+      development: false,
+      fetch: async (request) => {
+        let pathname: string | undefined;
+        try {
+          const refusal = refuseForeign(request);
+          if (refusal) return refusal;
+          pathname = new URL(request.url).pathname;
+          return await handle(request, pathname);
+        } catch (cause) {
+          const tooLarge = cause instanceof BodyTooLargeError;
+          const status = tooLarge ? 413 : 500;
+          logEvent(
+            "http_error",
+            {
+              method: request.method,
+              path: pathname,
+              status,
+              error: messageOf(cause),
+              stack: cause instanceof Error && !tooLarge ? cause.stack : undefined,
+            },
+            tooLarge ? "warn" : "error",
+          );
+          return json(status, { error: messageOf(cause) });
+        }
+      },
+    });
+  let httpServer: ReturnType<typeof listen>;
+  try {
+    httpServer = listen();
+  } catch (cause) {
+    stopScreens?.();
+    throw cause;
+  }
 
   mkdirSync(config.dataDir, { recursive: true });
   const registry: DaemonRegistry = {

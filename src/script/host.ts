@@ -60,6 +60,8 @@ export function kindOf<Value extends object>(value: Value) {
   return (value.constructor?.name ?? "").replace(/^_+|\d+$/g, "");
 }
 
+const internal = (member: string) => member.startsWith("_") || member === "constructor";
+
 function sourceFunction(source: string) {
   return Object.assign(() => undefined, { toString: () => source });
 }
@@ -120,7 +122,11 @@ type HostEvents = {
   onCallbackError: (label: string, cause: unknown) => void;
   onUnhandledRejection: (cause: unknown) => void;
   onCallFailedAfterEnd: (cause: unknown) => void;
-  onExport: <Value extends object>(value: Value, method?: string) => void;
+  onExport: <Value extends object, Source extends object>(
+    value: Value,
+    method?: string,
+    source?: Source,
+  ) => void;
   replacement: <Owner extends object>(
     owner: Owner,
     method: string,
@@ -136,7 +142,7 @@ export class ScriptHost {
   readonly outcome: Promise<ScriptOutcome>;
   stop?: ScriptStop;
   private readonly handles = new HandleTable();
-  private readonly stubs = new Map<number, Callable<unknown>>();
+  private readonly stubs = new WeakMap<object, Map<number, Callable<unknown>>>();
   private readonly waiting = new Map<number, Waiter<unknown>>();
   private readonly sentErrors = new Map<number, { cause: unknown; error: WireError }>();
   private readonly registrations: (() => Promise<void>)[] = [];
@@ -306,17 +312,17 @@ export class ScriptHost {
     const waiter = this.waiting.get(done.call);
     this.waiting.delete(done.call);
     if (done.error) waiter?.reject(this.restore(done.error));
-    else waiter?.resolve(this.decode(done.value, "callback"));
+    else waiter?.resolve(this.decode(done.value, "callback", this));
   }
 
-  private encode<Value>(value: Value, method?: string) {
+  private encode<Value, Source extends object>(value: Value, method?: string, source?: Source) {
     return encode(value, (object) => {
-      if (!this.ended) this.events.onExport(object, method);
+      if (!this.ended) this.events.onExport(object, method, source);
       return { handle: this.handles.export(object), kind: kindOf(object) };
     });
   }
 
-  private decode<Value>(value: Value, label: string) {
+  private decode<Value, Source extends object>(value: Value, label: string, source: Source) {
     return decode(value, (body: MarkerBody) => {
       if ("handle" in body) {
         const target = this.handles.get(body.handle);
@@ -324,7 +330,7 @@ export class ScriptHost {
           throw new ToolError("This browser object is no longer available to the script.");
         return target;
       }
-      if ("callback" in body) return this.stub(label, body.callback);
+      if ("callback" in body) return this.stub(label, body.callback, source);
       if ("source" in body) return sourceFunction(body.source);
       return errorFromWire(body.error);
     });
@@ -339,9 +345,10 @@ export class ScriptHost {
 
   private get(id: number, property: string): SyncReply {
     const owner = this.target(id);
+    if (internal(property)) return { value: undefined };
     if (this.events.replacement(owner, property)) return { method: true };
     const member = memberOf(owner, property);
-    return isCallable(member) ? { method: true } : { value: this.encode(member) };
+    return isCallable(member) ? { method: true } : { value: this.encode(member, undefined, owner) };
   }
 
   private call(id: number, method: string | null, args: unknown[]): SyncReply {
@@ -349,13 +356,15 @@ export class ScriptHost {
     const [first] = args;
     const label =
       method && LISTENER_METHODS.has(method) && isText(first) ? first : (method ?? "function");
-    const prepared = args.map((arg) => this.decode(arg, label));
+    const prepared = args.map((arg) => this.decode(arg, label, owner));
     let result: unknown;
     if (method === null) {
       if (!isCallable(owner)) throw new TypeError("This object is not a function.");
       result = owner(...prepared);
     } else {
-      const member = this.events.replacement(owner, method) ?? memberOf(owner, method);
+      const member = internal(method)
+        ? undefined
+        : (this.events.replacement(owner, method) ?? memberOf(owner, method));
       if (!isCallable(member)) throw new TypeError(`${method} is not a function.`);
       result = member.apply(owner, prepared);
       this.track(owner, method, prepared);
@@ -363,18 +372,18 @@ export class ScriptHost {
         this.trackDisposable(Promise.resolve(result));
     }
     const via = method ?? undefined;
-    if (isThenable(result)) return { pending: this.pend(Promise.resolve(result), via) };
-    return { value: this.encode(result, via) };
+    if (isThenable(result)) return { pending: this.pend(Promise.resolve(result), owner, via) };
+    return { value: this.encode(result, via, owner) };
   }
 
-  private pend(pending: Promise<unknown>, method?: string) {
+  private pend<Owner extends object>(pending: Promise<unknown>, owner: Owner, method?: string) {
     this.events.onPending?.(pending);
     this.nextPending += 1;
     const id = this.nextPending;
     void pending.then(
       (value) => {
         try {
-          this.post({ type: "settle", pending: id, value: this.encode(value, method) });
+          this.post({ type: "settle", pending: id, value: this.encode(value, method, owner) });
         } catch (cause) {
           this.post({ type: "settle", pending: id, value: undefined, error: this.sent(cause) });
         }
@@ -390,8 +399,10 @@ export class ScriptHost {
     return id;
   }
 
-  private stub(label: string, callback: number) {
-    const existing = this.stubs.get(callback);
+  private stub<Source extends object>(label: string, callback: number, source: Source) {
+    const known = this.stubs.get(source) ?? new Map<number, Callable<unknown>>();
+    this.stubs.set(source, known);
+    const existing = known.get(callback);
     if (existing) return existing;
     const stub = (...args: unknown[]) => {
       const fallBack = () => {
@@ -408,20 +419,25 @@ export class ScriptHost {
       };
       if (this.ended) return failed(this.error());
       try {
-        return this.invoke(callback, args).catch(failed);
+        return this.invoke(callback, args, source).catch(failed);
       } catch (cause) {
         recordFault("run_script callback", cause);
         return fallBack();
       }
     };
-    this.stubs.set(callback, stub);
+    known.set(callback, stub);
     return stub;
   }
 
-  private invoke(callback: number, args: unknown[]) {
+  private invoke<Source extends object>(callback: number, args: unknown[], source: Source) {
     this.nextCall += 1;
     const call = this.nextCall;
-    this.post({ type: "callback", call, callback, args: args.map((arg) => this.encode(arg)) });
+    this.post({
+      type: "callback",
+      call,
+      callback,
+      args: args.map((arg) => this.encode(arg, undefined, source)),
+    });
     return new Promise<unknown>((resolve, reject) => {
       this.waiting.set(call, { resolve, reject });
     });

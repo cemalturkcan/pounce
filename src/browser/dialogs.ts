@@ -60,12 +60,17 @@ export function dialogClosed(tab: DialogState) {
   if (tab.dialogsClosed >= tab.dialogsOpened) tab.dialog = undefined;
 }
 
-export function answerLookOnly(tab: Tab, dialog: Dialog, reason: string) {
+export function answerWithoutTab(dialog: Dialog, opener: Tab | undefined) {
+  answerLookOnly(opener, dialog, "the new page that asked was not ready yet");
+}
+
+export function answerLookOnly(tab: Tab | undefined, dialog: Dialog, reason: string) {
   const confirming = dialog.type() === "confirm" || dialog.type() === "prompt";
-  pushEvent(
-    tab,
-    `${dialog.type()} dialog ${quoted({ message: dialog.message() })} was ${confirming ? "dismissed" : "accepted"}, because ${reason}`,
-  );
+  if (tab)
+    pushEvent(
+      tab,
+      `${dialog.type()} dialog ${quoted({ message: dialog.message() })} was ${confirming ? "dismissed" : "accepted"}, because ${reason}`,
+    );
   void (confirming ? dialog.dismiss() : dialog.accept()).catch(() => undefined);
 }
 

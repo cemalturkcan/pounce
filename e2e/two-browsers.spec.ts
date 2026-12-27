@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import type { BrowserContext } from "playwright-core";
 import { repeatUntil } from "../src/shared/async.ts";
 import { startMcpHarness, type McpHarness } from "../tests/mcpHarness.ts";
 import { startFixture, type Fixture } from "./fixture.ts";
@@ -219,6 +220,28 @@ test.each(["owner", "agents"] as const)(
   },
 );
 
+test.skipIf(process.env.WEB_AGENT_ENGINE === "playwright")(
+  "a popup of an account page that asks before it is ready does not hang the page",
+  async () => {
+    const tab = await openOwner();
+    const { page } = mcp.deps.manager.getTab(tab);
+    await page.evaluate(() => {
+      setTimeout(() => {
+        const script = Object.assign(document.createElement("script"), {
+          textContent: 'opener.document.title = "Asked " + confirm("Sure?")',
+        });
+        window.open("")?.document.body.append(script);
+      }, 0);
+    });
+    await page.waitForFunction(() => document.title === "Asked false", undefined, {
+      timeout: 5000,
+    });
+    expect(await mcp.ok("run_script", { tab, code: "return 1" })).toMatch(
+      /confirm dialog "Sure\?" was dismissed/,
+    );
+  },
+);
+
 test("a page opens a background tab in its browser and session", async () => {
   const tab = await openOwner();
   const { manager } = mcp.deps;
@@ -292,6 +315,118 @@ test("the owner can still open local pages in a personal tab", async () => {
     await personal.close();
   }
 });
+
+function localSite() {
+  const pages = new Map([
+    ["/plain", "<title>plain</title>"],
+    [
+      "/links",
+      "<a id='apart' target='_blank' href='/plain'>1</a><a id='joined' target='_blank' rel='opener' href='/plain'>2</a>",
+    ],
+  ]);
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: (request) => {
+      const { pathname } = new URL(request.url);
+      visits.push(pathname);
+      return new Response(pages.get(pathname) ?? "", { headers: { "content-type": "text/html" } });
+    },
+  });
+  const visits: string[] = [];
+  const elsewhere = `http://localhost:${server.port}`;
+  pages.set("/framed", `<iframe src="/plain"></iframe><iframe src="${elsewhere}/nested"></iframe>`);
+  pages.set(
+    "/nested",
+    `<iframe src="/plain"></iframe><iframe src="${server.url.href}links"></iframe>`,
+  );
+  return { url: server.url.href, elsewhere, visits, stop: () => server.stop(true) };
+}
+
+test("frames of a personal tab load local pages, also inside one another", async () => {
+  const context = await ownerSite();
+  const local = localSite();
+  const personal = await context.newPage();
+  try {
+    await personal.goto(local.url + "framed");
+    expect(
+      personal
+        .frames()
+        .map((frame) => frame.url())
+        .toSorted(),
+    ).toEqual(
+      [
+        local.url + "framed",
+        local.url + "plain",
+        local.elsewhere + "/nested",
+        local.elsewhere + "/plain",
+        local.url + "links",
+      ].toSorted(),
+    );
+  } finally {
+    await personal.close();
+    await local.stop();
+  }
+});
+
+test.each(["#apart", "#joined"])(
+  "the link %s of a personal tab opens a local page",
+  async (link) => {
+    const context = await ownerSite();
+    const local = localSite();
+    const personal = await context.newPage();
+    try {
+      await personal.goto(local.url + "links");
+      const opened = context.waitForEvent("page");
+      await personal.click(link);
+      const child = await opened;
+      await child.waitForLoadState();
+      expect(await child.title()).toBe("plain");
+      await child.close();
+    } finally {
+      await personal.close();
+      await local.stop();
+    }
+  },
+);
+
+test.each(["the tab", "its popup", "a popup whose opener is gone"])(
+  "a local frame inside %s of an agent is refused",
+  async (where) => {
+    const tab = await openOwner();
+    const { page } = mcp.deps.manager.getTab(tab);
+    const local = localSite();
+    const next = async (opener: typeof page) => {
+      const opened = opener.waitForEvent("popup");
+      await opener.evaluate((url) => {
+        window.open(url);
+      }, publicSite + "popup");
+      const popup = await opened;
+      await popup.waitForLoadState();
+      return popup;
+    };
+    try {
+      let holder = page;
+      if (where !== "the tab") holder = await next(page);
+      if (where.endsWith("gone")) {
+        const middle = holder;
+        holder = await next(middle);
+        await middle.close();
+      }
+      const refused = holder.waitForEvent("requestfailed", (request) =>
+        request.url().startsWith(local.url),
+      );
+      await holder.evaluate((url) => {
+        document.body.append(Object.assign(document.createElement("iframe"), { src: url }));
+      }, local.url + "plain");
+      expect((await refused).failure()?.errorText).toContain("ERR_BLOCKED_BY_CLIENT");
+      expect(local.visits).toEqual([]);
+      if (holder !== page) await holder.close();
+    } finally {
+      await local.stop();
+    }
+  },
+);
 
 test("a popup cannot open an agent-made blob document", async () => {
   const tab = await openOwner();
@@ -419,6 +554,44 @@ test("the agents' window stays open after ending a session, but will not reopen 
     await context.pages()[0]!.close();
     const refused = await isolated.call("navigate", { browser: "owner", url: publicSite });
     expect(refused.text).toContain("window was closed");
+  } finally {
+    await isolated.close();
+  }
+});
+
+async function processOf(context: BrowserContext) {
+  const session = await context.browser()?.newBrowserCDPSession();
+  const { processInfo } = (await session?.send("SystemInfo.getProcessInfo")) ?? { processInfo: [] };
+  const chrome = processInfo.find(({ type }) => type === "browser");
+  if (!chrome) throw new Error("No browser process");
+  return chrome.id;
+}
+
+test("a crash of the owner's browser does not count as a closed window", async () => {
+  const isolated = await startMcpHarness({ name: "owner-crash" });
+  try {
+    const { manager } = isolated.deps;
+    const context = await manager.ensureContext("owner");
+    await manager.openTab("first", "owner");
+    const ended = context.waitForEvent("close");
+    process.kill(await processOf(context), "SIGKILL");
+    await ended;
+    expect((await manager.openTab("second", "owner")).browser).toBe("owner");
+  } finally {
+    await isolated.close();
+  }
+});
+
+test("a window closed before a crash stays closed", async () => {
+  const isolated = await startMcpHarness({ name: "closed-then-crash" });
+  try {
+    const { manager } = isolated.deps;
+    const context = await manager.ensureContext("owner");
+    await context.pages()[0]?.close();
+    const ended = context.waitForEvent("close");
+    process.kill(await processOf(context), "SIGKILL");
+    await ended;
+    await expect(manager.openTab("first", "owner")).rejects.toThrow("window was closed");
   } finally {
     await isolated.close();
   }

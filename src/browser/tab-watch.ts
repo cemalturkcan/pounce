@@ -328,10 +328,14 @@ function dialogListeners(emitter: BrowserContext | Page) {
   return (emitter as (BrowserContext | Page) & DialogListeners).listeners("dialog");
 }
 
-export function watchDialogs(context: BrowserContext, adopt: (page: Page) => Tab | undefined) {
+export function watchDialogs(
+  context: BrowserContext,
+  adopt: (page: Page) => Tab | undefined,
+  answerEarly: (dialog: Dialog) => void,
+) {
   const onDialog = (dialog: Dialog) => {
     const page = dialog.page();
-    if (!page) return;
+    if (!page) return answerEarly(dialog);
     const scriptListens =
       dialogListeners(context).some((listener) => listener !== onDialog) ||
       dialogListeners(page).length > 0;

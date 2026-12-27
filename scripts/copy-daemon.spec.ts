@@ -1,5 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { once } from "node:events";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { loadConfig } from "../src/config/config.ts";
@@ -31,6 +33,23 @@ let again: Awaited<ReturnType<typeof startCopy>>;
 let running: Awaited<ReturnType<typeof copyStatus>>;
 let ended: Awaited<ReturnType<typeof copyStatus>>;
 let daemonVariables: string[];
+let asked: boolean;
+let mode: number;
+
+async function refusesStrangers(display: number) {
+  const setup = Buffer.alloc(12);
+  setup[0] = 0x6c;
+  setup.writeUInt16LE(11, 2);
+  const socket = connect(`/tmp/.X11-unix/X${display}`);
+  try {
+    await once(socket, "connect");
+    socket.write(setup);
+    const [answer] = await once(socket, "data");
+    return answer[0] === 0;
+  } finally {
+    socket.destroy();
+  }
+}
 
 const alive = (pid: number | undefined) => {
   try {
@@ -45,6 +64,9 @@ beforeAll(async () => {
   again = await startCopy(copy);
   running = await copyStatus(copy);
   daemonVariables = readFileSync(`/proc/${first.pid}/environ`, "utf8").split("\0");
+  asked = await refusesStrangers(copy.display);
+  const authority = daemonVariables.find((line) => line.startsWith("XAUTHORITY="));
+  mode = authority ? statSync(authority.slice("XAUTHORITY=".length)).mode & 0o777 : 0;
   await stopCopy(copy);
   ended = await copyStatus(copy);
 });
@@ -93,6 +115,15 @@ test("a started copy answers at its own port", () => {
 
 test("the daemon of the copy runs on the display started for it", () => {
   expect(daemonVariables).toContain(`DISPLAY=:${copy.display}`);
+});
+
+test("the display of the copy asks for the cookie its daemon was given", () => {
+  const authority = daemonVariables
+    .find((line) => line.startsWith("XAUTHORITY="))
+    ?.slice("XAUTHORITY=".length);
+  expect(authority?.startsWith(copy.dataDir)).toBe(true);
+  expect({ asked, mode }).toEqual({ asked: true, mode: 0o600 });
+  expect(existsSync(authority ?? "")).toBe(false);
 });
 
 test("a second start finds the copy that runs", () => {

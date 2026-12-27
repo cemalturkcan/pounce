@@ -9,9 +9,10 @@ import {
 } from "../screens/closed-tabs.ts";
 import type { ScreenTabs } from "../screens/tabs.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { Browser, BrowserContext, Frame, Locator, Page } from "playwright-core";
+import type { Browser, BrowserContext, Dialog, Frame, Locator, Page } from "playwright-core";
+import { guardDocuments } from "./guard-documents.ts";
 import type { Config, Engine } from "../config/config.ts";
-import { inSequence, TIMED_OUT, withDeadline } from "../shared/async.ts";
+import { inSequence, repeatUntil, TIMED_OUT, withDeadline } from "../shared/async.ts";
 import { messageOf, ToolError } from "../shared/errors.ts";
 import { Redactor, shownUrl } from "../shared/output.ts";
 import { agentWork, recordSelector } from "../shared/call-scope.ts";
@@ -37,14 +38,9 @@ import {
   shownFramePlace,
 } from "./ref-check.ts";
 import { launchBrowser, skipInjectRoute } from "./launch.ts";
-import {
-  type BrowserName,
-  BrowserLife,
-  guardDocuments,
-  protectAccountTab,
-  stopPopupDocument,
-} from "./browsers.ts";
+import { type BrowserName, BrowserLife, protectAccountTab, stopPopupDocument } from "./browsers.ts";
 import { CookieSets, guardSharedCookies, type TabPlace } from "./clean-tabs.ts";
+import { answerWithoutTab } from "./dialogs.ts";
 import { followDownloads } from "./downloads.ts";
 import { belongsElsewhere, nextFrame, ownerWindow, RenderKeeper } from "./foreground.ts";
 import { installPasskeyHook, PASSKEY_KEY } from "./page-hooks.ts";
@@ -67,12 +63,14 @@ import { writeFile } from "node:fs/promises";
 
 const CLOSE_TIMEOUT_MS = 10_000;
 export const ACTION_TIMEOUT_MS = 8_000;
-const NAVIGATION_TIMEOUT_MS = 30_000;
+export const NAVIGATION_TIMEOUT_MS = 30_000;
 const SHUTDOWN_TIMEOUT_MS = 10_000;
 const DOWNLOAD_START_MS = 3000;
 const DOWNLOAD_SAVE_MS = 60_000;
 const ORPHAN_IDLE_MS = 30 * 60 * 1000;
 const ORPHAN_SWEEP_MS = 5 * 60 * 1000;
+const EARLY_DIALOG_POLL_MS = 50;
+const EARLY_DIALOG_POLLS = 20;
 const BEHIND_MARKER = "about:blank#web-agent-behind-";
 
 export const DRAW_WAIT_MS = 1000;
@@ -268,7 +266,11 @@ export class BrowserManager {
     if (browser) await followDownloads(await this.browserCDPSession(browser), config, id);
     if (life.name === "owner") return;
     context.on("page", (page) => this.adopt(page, life));
-    watchDialogs(context, (page) => this.adopt(page, life));
+    watchDialogs(
+      context,
+      (page) => this.adopt(page, life),
+      (dialog) => void this.answerEarly(life, dialog),
+    );
     for (const page of context.pages()) this.adopt(page, life);
   }
 
@@ -283,21 +285,22 @@ export class BrowserManager {
     if (life.name === "owner") {
       if (!browser) throw new ToolError("The owner's browser ended.");
       await context.addInitScript(stopPopupDocument);
-      await guardDocuments(await this.browserCDPSession(browser), (id) =>
-        this.listTabs().some((tab) => tab.targetId === id),
-      );
-      const account = life.windowClosed
-        ? undefined
-        : await ownerWindow(context, await this.browserCDPSession(browser));
+      const session = await this.browserCDPSession(browser);
+      await guardDocuments(session, (id) => this.listTabs().some((tab) => tab.targetId === id));
+      const account = life.windowClosed ? undefined : await ownerWindow(context, session);
       life.windowId = account?.windowId;
-      account?.keeper.on("close", () => {
-        life.windowClosed = true;
+      session.on("Target.targetDestroyed", ({ targetId }) => {
+        if (targetId === account?.targetId) life.windowClosed = true;
       });
       context.on("page", (page) => {
         if (this.openingBehind.has(page.url())) this.adopt(page, life);
       });
       watchPersonalTabs(context, this, account);
-      watchDialogs(context, (page) => this.byPage.get(page));
+      watchDialogs(
+        context,
+        (page) => this.byPage.get(page),
+        (dialog) => void this.answerEarly(life, dialog),
+      );
     } else if (browser) {
       await guardSharedCookies(await this.browserCDPSession(browser), (targetId) =>
         this.listTabs().find(
@@ -337,6 +340,26 @@ export class BrowserManager {
     await session.send("Target.setDiscoverTargets", { discover: true });
   }
 
+  private openersOfNewPages(life: BrowserLife) {
+    const tabs = this.listTabs().filter((tab) => tab.browser === life.name);
+    const known = new Set(tabs.map((tab) => tab.targetId));
+    const opening = this.openedTargets.filter(({ targetId }) => !known.has(targetId));
+    return tabs.filter((tab) => opening.some((entry) => entry.openerTargetId === tab.targetId));
+  }
+
+  private async answerEarly(life: BrowserLife, dialog: Dialog) {
+    const openers = await repeatUntil(
+      async () => {
+        const found = this.openersOfNewPages(life);
+        return found.length ? found : undefined;
+      },
+      { delayMs: () => EARLY_DIALOG_POLL_MS, giveUp: (made) => made >= EARLY_DIALOG_POLLS },
+    );
+    if (!openers && life.name === "owner") return;
+    const [opener, other] = openers ?? [];
+    answerWithoutTab(dialog, opener && !other && !closedToAgents(opener) ? opener : undefined);
+  }
+
   private reset(life: BrowserLife) {
     life.consoleHook.forget();
     for (const [id, parent] of this.pendingOpeners)
@@ -352,7 +375,7 @@ export class BrowserManager {
     life.context = undefined;
     life.starting = undefined;
     life.windowId = undefined;
-    if (life.name === "owner") life.windowClosed = !this.shuttingDown;
+    if (this.shuttingDown) life.windowClosed = false;
     for (const tab of this.tabs.values())
       if (tab.browser === life.name) this.onClose(tab, "browser_ended");
   }
@@ -907,8 +930,9 @@ export class BrowserManager {
 
   closeTabsOf(owner: string) {
     const owned = this.tabsOf(owner);
-    for (const script of owned.flatMap((tab) => [...(tab.scripts ?? [])]))
-      if (script.owner === owner) script.end();
+    const queued = owned.flatMap((tab) => [...(tab.queuedScripts ?? [])]);
+    const running = owned.flatMap((tab) => [...(tab.scripts ?? [])]);
+    for (const script of [...queued, ...running]) if (script.owner === owner) script.end();
     return inSequence(owned, async (tab) => {
       try {
         if (tab.owner !== owner || survivesEnd(tab)) return;

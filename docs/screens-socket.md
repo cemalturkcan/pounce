@@ -16,6 +16,9 @@ The types are in [`src/screens/messages.ts`](../src/screens/messages.ts). A samp
   must stay below that directory. A live socket or another file is never replaced; a stale socket is reclaimed. A second
   daemon of the same user does not start on a socket another one serves, and names the variable. The variable counts
   from `config.json` as from the environment.
+- **Filled:** The folder that holds the socket must belong to the user and be closed to all others, and the folders above it
+  up to `$XDG_RUNTIME_DIR` must belong to the user and be writable by nobody else. When they are not, or the socket cannot be made, the
+  daemon runs without a socket, says why on stderr and logs `screens_unavailable`; it changes no folder that was there.
 - Several programs may be connected at once. Each is told of every tab; pictures, sound and answers go to the one that
   asked for them.
 
@@ -50,7 +53,9 @@ request is answered once, with `done` or `error`, both with its `id`. `to` in `d
 - **A state counts once it is confirmed.** What a request changes is told first, to everybody, and then confirmed:
   `changed` or `closed` comes before its `done`.
 - Requests for one tab are carried out in the order in which they came. Only `give`, `take` and `close` pass a `take` that
-  still waits. **Filled:** A `close` can also cancel a waiting `secret` confirmation, never its mark.
+  still waits. **Filled:** A `close` passes every request of its tab that still runs or waits, such as a `give` or a
+  `copy` in a page that hangs: the one that runs is `cancelled`, and those behind it find the tab closed. The mark of a
+  `secret` stays.
 - An answer can take as long as it needs. There is no time limit.
 
 | Error               | Means                                                                                               |
@@ -64,7 +69,7 @@ request is answered once, with `done` or `error`, both with its `id`. `to` in `d
 | `unknown_view`      | this connection watches no such view                                                                |
 | `unknown_download`  | there is no such download, or it was collected                                                      |
 | `stale`             | the `hold`, the `document`, the `number` or the `ask` is not the present one; nothing was done      |
-| `cancelled`         | a waiting `take` or `secret` confirmation was called off                                            |
+| `cancelled`         | a waiting `take` was called off, or a `close` of the tab passed the request                         |
 | `secret`            | a secret tab is neither given back nor kept                                                         |
 | `refused`           | pounce does not do this, such as opening a local page in the owner's browser for an agent's session |
 | `browser_ended`     | the browser it is about does not run                                                                |
@@ -107,13 +112,17 @@ A tab:
   The owner's browser accepts public HTTP(S) pages only. The caller must identify a public page made by agents or for
   tests with `self_made: true`; a public URL alone does not say who made it. Local addresses and non-web URLs are
   refused independently of that field. Only `owner_open` bypasses this rule. Closing the agents' window from outside
-  stops further agent opens there until the server restarts. Pages keep their native popup handles and opener relationships.
+  stops further agent opens there until the server restarts; a crash of that browser does not count as closing. Pages keep their native popup handles and opener relationships.
   Agent actions must not take desktop focus; a click by the owner keeps Chrome's own window behavior.
 - **Filled:** On Hyprland the owner browser runs natively on Wayland. A runtime rule specific to this Chrome launch
   puts its windows and popups on a silent special workspace, named after its unique pounce class. The current workspace
   and focus stay as they were. No changes to the owner's config are needed. This requires the instance signature and
   the Lua window-rule API. A failed rule stops launch. On X11 the browser's private display connection filters focus
-  requests while an agent acts on the opener.
+  requests while an agent acts on the opener. It gets a private copy of the session's X11 cookie for that display. What a killed pounce
+  left of a rule or a display is taken away when the owner's browser starts next.
+- **Filled:** The virtual display of the agents' browser asks for a cookie, which only this pounce and its Chrome have.
+- **Filled:** In the owner's browser a document is checked with all its frames and popups: one that an agent's tab holds or
+  opened never loads a local address, and the owner's own tabs load what they like.
 - **Which tabs.** Those a session opened, and those their pages opened. A tab of the owner is never named, and neither is one
   that a page opened without a known opener.
 - **A tab a page opened** has the session, the holder, `kept` and `secret` of its opener from the start. One that is held
@@ -332,6 +341,9 @@ tab that cannot be closed stays shut.
   first; in the owner's, where no tab is brought forward, the answer can be `failed`.
 - The file at a path is given to the site as it is, under its own name.
 - While the agents have the tab they answer with their tools, and `asks` is only shown: there is no `hold` to answer with.
+- **Filled:** A tab whose page asks while it still loads is `opened` at once, with the size of its opener until its own is known.
+  When a page asks before the browser has made its tab, nobody can see the question: pounce accepts an `alert` and
+  dismisses the others, and tells the agent on the tab that opened it.
 - What a page prints comes as a `download`, a PDF.
 - **Filled:** The PDF is named after the title of the page, with `-` for a slash, and `page.pdf` without a title.
 
@@ -376,7 +388,10 @@ in its bytes, with `format`, `width` and `height`. It is a tab in no list.
   the point. The least size, 400 × 300, is counted in CSS px of the copy, so the picture has at least 800 × 600 px of its own.
 - **Filled:** With one of `width` and `height`, an `image` or `svg` keeps its proportions. An `svg` that names no size has that of
   its `viewBox`, and without one 300 × 150. An `html` without a `width` is `invalid`.
-- **Filled:** Animations that end are drawn at their end, endless ones as if there were none.
+- **Filled:** Animations that end are drawn at their end, endless ones as if there were none. That holds for CSS, for SVG and
+  within shadow roots, however long they take.
+- **Filled:** The page of a copy sees one px per CSS px (`devicePixelRatio` 1) in every picture, so the twofold close picture shows
+  the same content as the whole one, only sharper.
 - **Filled:** The copy is drawn in a browser of its own without a window, a profile or a way to any address. It is started for
   the picture and ends with it, or when the connection that asked for it closes. The browser of the agents need not run.
 - What cannot be drawn is `failed`; a `close` without a mark is `invalid`.

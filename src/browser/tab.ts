@@ -122,9 +122,12 @@ export type Tab = {
   dialogWatchers: Set<(dialog: PendingDialog) => void>;
   humanInput?: PointerState;
   scripts?: Set<ScriptWatch>;
+  queuedScripts?: Set<QueuedScript>;
 };
 
 export type ScriptWatch = { owner: string; log: (line: string) => void; end: () => void };
+
+export type QueuedScript = Pick<ScriptWatch, "owner" | "end">;
 
 export type Point = { x: number; y: number };
 

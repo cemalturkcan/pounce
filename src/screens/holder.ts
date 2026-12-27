@@ -124,6 +124,7 @@ async function give({ manager, screens }: ScreenContext, tab: Tab) {
     tab.humanInput = undefined;
   }
   if (!screen.secret && !tab.page.isClosed()) await unlessDialog(tab, resumeConsole(tab));
+  if (tab.closingByTool) return;
   screen.holder = null;
   for (const file of tab.heldDownloads?.splice(0) ?? [])
     if (existsSync(file)) pushEvent(tab, downloadSavedEvent(file));

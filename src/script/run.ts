@@ -18,6 +18,7 @@ import type { ScriptWatch, Tab } from "../browser/tab.ts";
 import type { AskAdapterSource } from "../ask/adapter-source.ts";
 import { CheckedRefs, type GivenRefs } from "./checked-refs.ts";
 import { mainWorldMember } from "./main-world.ts";
+import { OwnerAccess } from "./owner-access.ts";
 import { callMember, ScriptHost, type ScriptOutcome, ThrownByScript } from "./host.ts";
 import { z } from "zod";
 import { isText, scriptFrames, wireError } from "./wire.ts";
@@ -128,6 +129,7 @@ export async function runScript(
   options: ScriptOptions = {},
 ): Promise<ScriptResult> {
   const { manager, store, secrets, redactor } = deps;
+  const ownerAccess = new OwnerAccess(manager);
   const refs = new CheckedRefs(manager, options.given ?? manager.givenRefs());
   const context = tab?.page.context() ?? (await manager.ensureContext("agents"));
   const scriptContext = <Owner extends object>(object: Owner) => {
@@ -219,7 +221,10 @@ export async function runScript(
     tabId: (page: Page) => manager.tabOf(page)?.id,
     openTab: (url?: string, choice?: string) => openTab(url, choice),
     closeTab: (candidate: Page | string) => manager.closeTab(pageOf(candidate).id),
-    ref: (ref: string, page?: Page | string) => refs.locate(pageOf(page), ref),
+    ref: (ref: string, page?: Page | string) => {
+      const target = pageOf(page);
+      return ownerAccess.follow(refs.locate(target, ref), target.page);
+    },
     snapshot: async (
       page?: Page | string,
       snapshotOptions: { interactive?: boolean; target?: string; depth?: number } = {},
@@ -292,7 +297,8 @@ export async function runScript(
         log(`A browser call the script did not await failed after it ended: ${message}`);
         logEvent("script_call_after_end", { session: owner, error: message });
       },
-      onExport: (object, method) => {
+      onExport: (object, method, source) => {
+        ownerAccess.follow(object, source);
         const reached = manager.tabOf(object);
         if (reached) {
           work.enter(reached);
@@ -301,6 +307,7 @@ export async function runScript(
       },
       replacement: (object, method) => {
         const ownerContext = manager.ownerContext;
+        const allowed = ownerAccess.replacement(object, method);
         if (manager.screens && (method === "startTracing" || method === "stopTracing")) {
           const browser = context.browser();
           if (object === browser && browser)
@@ -349,27 +356,7 @@ export async function runScript(
           const input = scriptInput(manager, object, method);
           if (input) return input;
         }
-        if (object === ownerContext) {
-          if (
-            [
-              "newPage",
-              "browser",
-              "newCDPSession",
-              "close",
-              "grantPermissions",
-              "clearPermissions",
-              "route",
-              "unroute",
-              "unrouteAll",
-              "routeFromHAR",
-            ].includes(method)
-          )
-            return () => {
-              throw new ToolError(
-                "Use the agents' browser for browser-wide actions, or openTab(url, 'owner') for another account page.",
-              );
-            };
-        }
+        if (allowed) return allowed;
         if (manager.screens && browserContext && method === "newPage")
           return () => openTab(undefined, "agents", browserContext);
         const ownerTab = manager.tabOf(object);
@@ -390,17 +377,6 @@ export async function runScript(
         }
         if (ownerTab?.browser === "agents" && method === "bringToFront")
           return () => agentFront(ownerTab);
-        if (ownerTab?.browser === "owner") {
-          if (["setContent", "bringToFront", "route", "routeFromHAR"].includes(method))
-            return () => {
-              throw new ToolError("Use the agents' browser for this action.");
-            };
-          if (method === "goto")
-            return async (...args: unknown[]) => {
-              await checkAddress("owner", z.string().parse(args[0]));
-              return callMember(ownerTab.page, method, args);
-            };
-        }
         if (ownerTab && object === ownerTab.page && method === "goto")
           return async (...args: unknown[]) => {
             if (await manager.sharesCookiesWithLocal(ownerTab, z.string().parse(args[0])))
@@ -486,6 +462,7 @@ export async function runScript(
       message: "The script has already ended; browser objects from it can no longer be used.",
     });
     await host.release();
+    await ownerAccess.release();
     work.end();
   }
 }

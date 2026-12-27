@@ -46,6 +46,8 @@ const PAGE = `<!doctype html><title>Asks</title><meta charset="utf-8">
 <a id="quick" href="/quick">Quick file</a>
 <a id="quick-tab" href="/quick" target="_blank">Quick file in a tab</a>`;
 
+const GREETING = `<title>Greeting</title><script>alert("Welcome")</script>`;
+
 const attachment = (name: string) => ({
   "content-type": "application/octet-stream",
   "content-disposition": `attachment; filename="${name}"`,
@@ -55,13 +57,20 @@ beforeAll(async () => {
   frames = Bun.serve({
     hostname: "127.0.0.2",
     port: 0,
-    fetch: () => new Response(PAGE, { headers: { "content-type": "text/html" } }),
+    fetch: (request) =>
+      new Response(new URL(request.url).pathname === "/greeting" ? GREETING : PAGE, {
+        headers: { "content-type": "text/html" },
+      }),
   });
   site = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     async fetch(request) {
       const { pathname } = new URL(request.url);
+      if (pathname === "/greeting")
+        return new Response(GREETING, {
+          headers: { "content-type": "text/html" },
+        });
       if (pathname === "/quick")
         return new Response("quick bytes", { headers: attachment("quick.bin") });
       if (pathname === "/slow") {
@@ -133,6 +142,20 @@ async function downloaded(
   if (message.kind !== "download") throw new Error("No download");
   return message;
 }
+
+test.each(["page.waitForEvent('popup')", "context.waitForEvent('page')"])(
+  "a script gets a new page of its own from %s",
+  async (waits) => {
+    const { tab } = await open();
+    const code = `const [popup] = await Promise.all([
+      ${waits},
+      page.evaluate(() => void window.open("/")),
+    ]);
+    await popup.waitForLoadState();
+    return popup.title();`;
+    expect(await harness.ok("run_script", { tab, code })).toContain("Asks");
+  },
+);
 
 test("a dialog is answered by the owner alone and told as over before the confirmation", async () => {
   const { page, tab, peer, take, said } = await open();
@@ -669,3 +692,76 @@ test("a size from an older hold is stale", async () => {
   peer.send({ kind: "fit", id: 3, tab, hold, size: { width: 390, height: 700 } });
   expect(await peer.done(3)).toMatchObject({ kind: "error", code: "stale" });
 });
+
+const LOADING_POPUPS = [
+  ["a page of the same site", 'window.open("/greeting")'],
+  ["a page without its opener", 'window.open("/greeting", "_blank", "noopener")'],
+  [
+    "a page of another site",
+    `window.open("http://127.0.0.2:" + new URLSearchParams(location.search).get("frames") + "/greeting")`,
+  ],
+] as const;
+
+test.each(LOADING_POPUPS)(
+  "%s that asks while it loads is listed with its dialog",
+  async (_, opens) => {
+    const { page, tab, peer } = await open("?frames=" + frames.port);
+    await page.evaluate("void (" + opens + ")");
+    const popup = await peer.next((m) => m.kind === "opened" && m.tab.opened.by === "page");
+    if (popup.kind !== "opened") throw new Error("No popup");
+    expect(popup.tab.opened).toEqual({ by: "page", opener: tab });
+    const { id } = popup.tab;
+    expect((await harness.call("tabs")).text).toContain(id);
+    await harness.ok("dialog", { tab: id, action: "accept" });
+    expect(await harness.ok("evaluate", { tab: id, expression: "1 + 1" })).toContain("2");
+  },
+);
+
+test("a popup of a held tab that asks while it loads is asked to the owner", async () => {
+  const { page, tab, peer, take } = await open();
+  await take();
+  await page.evaluate(() => void window.open("/greeting"));
+  const popup = await peer.next((m) => m.kind === "opened" && m.tab.opened.by === "page");
+  if (popup.kind !== "opened") throw new Error("No popup");
+  expect(popup.tab).toMatchObject({ opened: { opener: tab }, holder: { state: "held" } });
+  const { ask, asks } = await asked(peer, popup.tab.id, "dialog");
+  expect(asks).toMatchObject({ dialog: "alert", message: "Welcome" });
+  const { holder } = popup.tab;
+  if (holder?.state !== "held") throw new Error("No hold");
+  peer.send({
+    kind: "answer",
+    id: 5,
+    tab: popup.tab.id,
+    hold: holder.hold,
+    ask,
+    answer: { type: "dialog", accept: true, text: null },
+  });
+  expect(await peer.done(5)).toMatchObject({ kind: "done", to: "answer" });
+  const measured = await peer.next(
+    (m) => m.kind === "changed" && m.tab.id === popup.tab.id && m.tab.title === "Greeting",
+  );
+  expect(measured).toMatchObject({ kind: "changed" });
+});
+
+test.skipIf(process.env.WEB_AGENT_ENGINE === "playwright")(
+  "a popup its opener writes a dialog into is answered, told and listed",
+  async () => {
+    const { page, tab, peer } = await open();
+    await page.evaluate(() => {
+      setTimeout(() => {
+        const script = Object.assign(document.createElement("script"), {
+          textContent: 'document.title = "Asked " + confirm("Sure?")',
+        });
+        window.open("")?.document.body.append(script);
+      }, 0);
+    });
+    const popup = await peer.next((m) => m.kind === "opened" && m.tab.opened.by === "page");
+    if (popup.kind !== "opened") throw new Error("No popup");
+    const opened = popup.tab.id;
+    expect(await harness.ok("evaluate", { tab: opened, expression: "document.title" })).toContain(
+      "Asked false",
+    );
+    const told = await harness.ok("run_script", { tab, code: "return 1" });
+    expect(told).toMatch(/confirm dialog "Sure\?" was dismissed/);
+  },
+);

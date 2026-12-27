@@ -44,7 +44,47 @@ async function load(context: BrowserContext, contentType: string, body: Buffer, 
       : route.abort("aborted"),
   );
   await page.goto(COPY_URL);
+  await page.evaluate(moveToEnd);
   return page;
+}
+
+async function moveToEnd() {
+  const settled = new Set<Animation>();
+  const roots: (Document | ShadowRoot)[] = [document];
+  for (const root of roots)
+    for (const { shadowRoot } of root.querySelectorAll("*")) if (shadowRoot) roots.push(shadowRoot);
+  const moving = () =>
+    roots
+      .flatMap((root) => root.getAnimations())
+      .filter(
+        (animation) =>
+          animation.effect &&
+          animation.playbackRate !== 0 &&
+          animation.playState !== "finished" &&
+          !settled.has(animation),
+      );
+  await document.fonts.ready;
+  for (let animations = moving(); animations.length; animations = moving())
+    for (const animation of animations) {
+      settled.add(animation);
+      if (Number.isFinite(animation.effect?.getComputedTiming().endTime)) animation.finish();
+      else animation.cancel();
+    }
+  for (const root of roots)
+    for (const drawing of root.querySelectorAll("svg")) {
+      if (drawing.ownerSVGElement) continue;
+      for (const part of drawing.querySelectorAll(
+        "[repeatCount='indefinite'],[repeatDur='indefinite']",
+      ))
+        part.remove();
+      drawing.pauseAnimations();
+      drawing.setCurrentTime(24 * 60 * 60);
+    }
+}
+
+async function resize(page: Page, size: Size) {
+  await page.setViewportSize(size);
+  await page.evaluate(moveToEnd);
 }
 
 const pixels = ({ width, height }: Size) => ({
@@ -71,7 +111,7 @@ async function loadHtml(context: BrowserContext, bytes: Buffer, { width, height 
         () => (document.scrollingElement ?? document.documentElement).scrollHeight,
       )),
   };
-  await page.setViewportSize(size);
+  await resize(page, size);
   await page.evaluate(() => {
     for (const part of document.querySelectorAll("[data-turp-scroll]")) {
       const [left, top] = (part.getAttribute("data-turp-scroll") ?? "").split(" ").map(Number);
@@ -99,7 +139,7 @@ async function loadImage(context: BrowserContext, bytes: Buffer, draw: Draw) {
   });
   if (!own.width || !own.height) throw failed("The browser cannot show this picture.");
   const size = sized(own, draw);
-  await page.setViewportSize(size);
+  await resize(page, size);
   return { page, size };
 }
 
@@ -124,13 +164,13 @@ async function loadSvg(context: BrowserContext, bytes: Buffer, draw: Draw) {
   const own = await page.evaluate(svgSize);
   if (!own?.width || !own.height) throw failed("The browser cannot show this SVG.");
   const size = sized(own, draw);
-  await page.setViewportSize(size);
   await page.evaluate(({ width, height }) => {
     const root = document.documentElement;
     if (!root.hasAttribute("viewBox"))
       root.setAttribute("viewBox", ["0 0", width, height].join(" "));
     root.setAttribute("style", (root.getAttribute("style") ?? "") + ";width:100vw;height:100vh");
   }, own);
+  await resize(page, size);
   return { page, size };
 }
 
@@ -255,14 +295,18 @@ const rectOf = ({ left, top, right, bottom }: Box) => ({
   height: bottom - top,
 });
 
-async function shoot(page: Page, box: Box) {
+async function shoot(page: Page, box: Box, scale: number) {
   await page.evaluate(
     () =>
       new Promise<void>((resolve) => {
         requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
       }),
   );
-  return page.screenshot({ animations: "disabled", caret: "initial", clip: rectOf(box) });
+  const session = await page.context().newCDPSession(page);
+  const { data } = await session.send("Page.captureScreenshot", {
+    clip: { ...rectOf(box), scale },
+  });
+  return Buffer.from(data, "base64");
 }
 
 function placed(box: Box, shown: Box, look: string) {
@@ -275,6 +319,7 @@ async function withMark(
   context: BrowserContext,
   picture: Buffer,
   { drawn, shown, mark, round }: { drawn: Box; shown: Box; mark: Box; round: boolean },
+  scale: number,
 ) {
   const lineLook = [
     "box-sizing:border-box",
@@ -294,22 +339,22 @@ async function withMark(
     placed(mark, shown, lineLook) +
     "'></div>";
   const page = await load(context, HTML, Buffer.from(body), { width, height });
-  return shoot(page, { left: 0, top: 0, right: width, bottom: height });
+  return shoot(page, { left: 0, top: 0, right: width, bottom: height }, scale);
 }
 
-async function pictureOf(context: BrowserContext, bytes: Buffer, draw: Draw) {
+async function pictureOf(context: BrowserContext, bytes: Buffer, draw: Draw, scale: number) {
   const { page, size } = await loaders[draw.content](context, bytes, draw);
   const surface = { left: 0, top: 0, right: size.width, bottom: size.height };
-  if (!draw.mark) return { png: await shoot(page, surface), shown: surface };
+  if (!draw.mark) return { png: await shoot(page, surface, scale), shown: surface };
   const place = await placeOf(page, draw.mark, draw.content, size);
   const shown = shownBox(place, draw.part, surface);
   const drawn = overlap(shown, surface);
-  const png = await withMark(context, await shoot(page, drawn), {
-    drawn,
-    shown,
-    mark: place.mark,
-    round: draw.mark.type === "point",
-  });
+  const png = await withMark(
+    context,
+    await shoot(page, drawn, scale),
+    { drawn, shown, mark: place.mark, round: draw.mark.type === "point" },
+    scale,
+  );
   return { png, shown };
 }
 
@@ -334,12 +379,12 @@ export async function drawCopy(
     signal.throwIfAborted();
     const scale = request.part === "close" ? CLOSE_SCALE : 1;
     const context = await browser.newContext({
-      deviceScaleFactor: scale,
+      deviceScaleFactor: 1,
       locale: config.locale,
       timezoneId: config.timezoneId,
     });
     if (config.engine === "patchright") skipInjectRoute(context);
-    const { png, shown } = await pictureOf(context, Buffer.from(bytes), request);
+    const { png, shown } = await pictureOf(context, Buffer.from(bytes), request, scale);
     const { width, height } = rectOf(shown);
     return {
       message: {

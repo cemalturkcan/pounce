@@ -12,6 +12,7 @@ import { checkAddress } from "../browser/browsers.ts";
 import type { BrowserManager } from "../browser/manager.ts";
 import type { CloseReason, ScreenTab, Tab } from "../browser/tab.ts";
 import type { CDPSession } from "playwright-core";
+import { unlessDialog } from "../browser/dialogs.ts";
 import {
   ScreenError,
   type Answer,
@@ -106,9 +107,23 @@ export class ScreenTabs {
       }
     }
     if (tab.screen.holder || tab.screen.secret) await stopAgents(tab);
-    await this.asks.watch(tab, manager);
-    await this.observe(tab, await tab.session);
-    if (!tab.screenSize) await this.measure(tab);
+    const known = source === "agent" || source === "owner" ? undefined : source.screenSize;
+    let assumed = false;
+    const asking = () => {
+      if (tab.screenSize || !known) return;
+      assumed = true;
+      tab.screenSize = known;
+      this.changed(tab);
+    };
+    const watching = async () => {
+      await this.asks.watch(tab, manager);
+      await this.observe(tab, await tab.session);
+      if (assumed || !tab.screenSize) await this.measure(tab);
+    };
+    tab.dialogWatchers.add(asking);
+    if (tab.dialog) asking();
+    const watched = watching().finally(() => tab.dialogWatchers.delete(asking));
+    await unlessDialog(tab, watched);
   }
 
   async observe(tab: Tab, session: CDPSession) {

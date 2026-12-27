@@ -4,12 +4,17 @@ import type { Tab } from "../browser/tab.ts";
 import { activeLogger } from "../log/logger.ts";
 
 export const SECRET_TAB = "A secret tab is closed to tools.";
-const checking = new WeakSet<Tab>();
+const checking = new WeakMap<Tab, { promise: Promise<void>; resolve: () => void }>();
 const families = new WeakMap<Tab, { root: Tab; children: Set<Tab> }>();
 
 export function checkingOpener(tab: Tab, pending: boolean) {
-  if (pending) checking.add(tab);
-  else checking.delete(tab);
+  if (pending) return void checking.set(tab, Promise.withResolvers<void>());
+  checking.get(tab)?.resolve();
+  checking.delete(tab);
+}
+
+export async function openerKnown(tab: Tab) {
+  await checking.get(tab)?.promise;
 }
 
 export function hiddenTab(tab: Tab) {

@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } 
 import path from "node:path";
 import { format } from "node:util";
 import { z } from "zod";
+import { displaysFolder, newAuthority } from "../src/browser/displays.ts";
 import { ensureDaemon } from "../src/cli/daemon-control.ts";
 import { loadConfig } from "../src/config/config.ts";
 import { writeStderr } from "../src/log/stderr.ts";
@@ -51,6 +52,7 @@ export function copyEnvironment(copy: Copy, env: NodeJS.ProcessEnv) {
     XDG_RUNTIME_DIR: copy.runtimeDir,
     XDG_SESSION_TYPE: "x11",
     DISPLAY: `:${copy.display}`,
+    XAUTHORITY: path.join(displaysFolder(dataDir), authorityName(copy)),
     DBUS_SESSION_BUS_ADDRESS: "disabled:",
     PULSE_SERVER: `unix:${path.join(dataDir, "no-sound")}`,
     PIPEWIRE_RUNTIME_DIR: path.join(dataDir, "no-sound"),
@@ -63,6 +65,11 @@ export function copyEnvironment(copy: Copy, env: NodeJS.ProcessEnv) {
     WEB_AGENT_SCREENS_SOCKET: path.join(copy.runtimeDir, COPY_NAME, "screens.sock"),
   };
 }
+
+const authorityName = (copy: Copy) => "copy-" + copy.display;
+
+const forgetCookie = (copy: Copy) =>
+  rmSync(path.join(displaysFolder(copy.dataDir), authorityName(copy)), { force: true });
 
 function prepareFolders(copy: Copy) {
   const env = copyEnvironment(copy, {});
@@ -115,10 +122,11 @@ function displayOwner(copy: Copy) {
 }
 
 async function startDisplay(copy: Copy) {
+  const { file } = newAuthority(displaysFolder(copy.dataDir), authorityName(copy), copy.display);
   const log = openSync(path.join(copy.dataDir, "display.log"), "a");
   const child = spawn(
     "Xvfb",
-    [`:${copy.display}`, "-screen", "0", SCREEN, "-nolisten", "tcp", "-noreset"],
+    [`:${copy.display}`, "-screen", "0", SCREEN, "-auth", file, "-nolisten", "tcp", "-noreset"],
     { detached: true, stdio: ["ignore", log, log] },
   );
   let ended = false;
@@ -130,8 +138,10 @@ async function startDisplay(copy: Copy) {
     { delayMs: () => POLL_MS, giveUp: () => ended },
   );
   const started = child.pid && startedAt(child.pid);
-  if (!ready || !child.pid || !started)
+  if (!ready || !child.pid || !started) {
+    forgetCookie(copy);
     throw new Error(`Xvfb ended before display :${copy.display} was ready.`);
+  }
   const record: DisplayRecord = { pid: child.pid, started };
   writeFileSync(displayFile(copy), `${JSON.stringify(record)}\n`);
 }
@@ -151,6 +161,7 @@ async function stopDisplay(copy: Copy) {
     await processEnded(display.pid, display.started);
   }
   rmSync(displayFile(copy), { force: true });
+  forgetCookie(copy);
 }
 
 const configOf = (copy: Copy) => loadConfig(copyEnvironment(copy, {}));

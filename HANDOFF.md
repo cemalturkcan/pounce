@@ -17,7 +17,8 @@ The 28 tools of before are there with their names, and take what they took; `clo
 - **`navigate` without `browser` opens in the agents' browser**, whose profile (`agents-profile`) starts empty. The profile
   of before, with its sign-ins, is now that of the owner's browser, which an agent asks for with `browser: "owner"`.
 - A tab opened as `about:blank` in the shared cookies does not go to a local address afterwards; a new tab does.
-- The owner's browser takes public addresses only, and none of the mock and response tools.
+- The owner's browser takes public addresses only, and none of the mock and response tools. A script there reaches the agents' tabs
+  only: cookies, routes, CDP and browser-wide calls are refused.
 - `tabs` names the browser of each tab and both profiles.
 - The tabs of a session are closed when it ends or is lost. Without the socket a lost session still leaves them orphaned.
 - `pounce open` and links from other apps open in the owner's browser, in front of them, and are out of reach of the tools.
@@ -56,7 +57,8 @@ the service (`systemctl --user cat <unit>` shows all three), `REPO` a clone with
    The agents' browser needs no setting: it starts at the first `navigate`, with its profile in `DATA/agents-profile`.
    `WEB_AGENT_CHROME_EXECUTABLE` names another Chrome for both browsers.
 5. **Start and look.** `systemctl --user start UNIT`; then
-   - `curl -s http://127.0.0.1:29741/healthz` answers, and `$XDG_RUNTIME_DIR/pounce/screens.sock` is there with mode `0600`;
+   - `curl -s http://127.0.0.1:29741/healthz` answers, and `$XDG_RUNTIME_DIR/pounce/screens.sock` is there with mode `0600`
+     (if not, `journalctl --user -u UNIT` has a line `pounce runs without its screens socket` with the folder that is open to others);
    - a job of Turp opens a public page: its tab shows live in Turp, and no window, focus or sound came to the desktop;
    - the owner takes that tab, clicks and gives it back;
    - `navigate` with `browser: "owner"` to a site they are signed in to shows them signed in, and the desktop stays as it was.
@@ -83,6 +85,10 @@ On Bun 1.5.0 with Chrome: `bun run check` passes, 2134 unit and 2269 e2e tests, 
 test:e2e` passes, 2232 tests, 45 skipped. The skipped ones are cases that only the other engine has. Every sample of
 `tests/screens-socket` was sent to a running pounce or provoked from it, but `not_there_yet`, which it never says.
 
+These numbers and the measurements below are from before the last repairs (scripts and frames in the owner's browser, display
+cookies, hanging pages, early dialogs, copies). After them the 2188 unit tests pass, and so does each of the 30 e2e files that touch the
+changed parts, among them all of the socket and of the two browsers; the whole e2e suite was not run again.
+
 The specs of `main`, unchanged, against this code: 1379 pass and 189 fail, each through one of the differences listed above; the
 same specs in this branch are changed for exactly those. The switch and the way back were rehearsed with a stand-in service and
 data folder: production packages, `healthz`, socket, one tab, then the old tree on the saved data.
@@ -105,8 +111,13 @@ one case looked at, the capture inside a tab with cookies of its own did not sta
 
 - **Two browsers** (`src/browser/manager.ts`, `src/browser/launch.ts`). The agents' browser has an Xvfb display of 1920 × 1080
   without a window manager; the owner's one stands on a silent Hyprland workspace or a hidden X11 display until the owner
-  opens something. Every tab of an agent in the shared cookies has a window of its job, and local cookies have a window of
+  opens something. The cookies of both displays, and the names of what a killed pounce would leave behind, are files in
+  `DATA/displays` (`src/browser/displays.ts`); the next start of the browser clears them. Every tab of an agent in the shared cookies has a window of its job, and local cookies have a window of
   their own.
+- **What the owner's browser opens** (`src/browser/guard-documents.ts`). Every document request is paused and traced through its
+  frame and its openers to a tab; local addresses fail for the agents' tabs only. A frame that no page claims is stopped.
+- **Scripts in the owner's browser** (`src/script/owner-access.ts`) reach the methods and events that are named there and nothing
+  else. A new Playwright method is refused until it is added to that list.
 - **Recording** (`src/browser/recording.ts`) records a tab to mp4 through the system ffmpeg.
 - **Downloads** (`src/browser/tab-watch.ts`, `src/browser/downloads.ts`) go to the folder set in Chrome, those of agents to
   `agent` below it. Names are claimed with an exclusive create and numbered like Chrome (`name (1).ext`).
