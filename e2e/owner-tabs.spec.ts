@@ -324,6 +324,41 @@ test("an unchanged page with an existing editor can close", async () => {
   }
 });
 
+test("a page whose fields hold the values Chrome gave them can close", async () => {
+  const page = await open("untouched");
+  const guard = await open("other");
+  try {
+    await page.evaluate(() => {
+      for (const type of ["color", "range"]) {
+        const field = document.createElement("input");
+        field.type = type;
+        document.body.append(field);
+      }
+    });
+    expect((await close(await listed("untouched"))).stayed).toBe(null);
+  } finally {
+    await page.close();
+    await guard.close();
+  }
+});
+
+test("a colour the owner chose stays", async () => {
+  const page = await open("chosen");
+  const guard = await open("other");
+  try {
+    await page.evaluate(() => {
+      const field = document.createElement("input");
+      field.type = "color";
+      document.body.append(field);
+      field.value = "#1a5fb4";
+    });
+    expect((await close(await listed("chosen"))).stayed).toBe("typed");
+  } finally {
+    await page.close();
+    await guard.close();
+  }
+});
+
 test("a tab with text caught by a custom editor stays", async () => {
   const page = await open("custom");
   const guard = await open("other");

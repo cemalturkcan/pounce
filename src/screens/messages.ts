@@ -476,7 +476,7 @@ export function encodeMessage(message: TurpMessage | ServerMessage, bytes = NO_B
 
 export class FramingError extends Error {}
 
-export type Refusal = { id: number | null; code: "invalid" | "unknown_kind"; message: string };
+type Refusal = { id: number | null; code: "invalid" | "unknown_kind"; message: string };
 
 export type Received<Message> =
   | { message: Message; bytes: Uint8Array; refusal?: undefined }

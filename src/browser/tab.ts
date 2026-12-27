@@ -110,7 +110,6 @@ export type Tab = {
   lastSeenUrl?: string;
   title?: string;
   closingByTool?: boolean;
-  openingForUser?: boolean;
   actions: TabAction[];
   captureBodies?: boolean;
   unload?: { force: boolean; onBlocked?: () => void };

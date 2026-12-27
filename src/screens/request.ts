@@ -27,7 +27,3 @@ export class ScreenError extends Error {
     this.code = code;
   }
 }
-
-export function notThereYet(_context: ScreenContext, _request: Request): never {
-  throw new ScreenError("not_there_yet", "This request is not there yet.");
-}

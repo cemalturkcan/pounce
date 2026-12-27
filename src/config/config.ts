@@ -40,6 +40,7 @@ export type Config = {
   logDir: string;
   logLevel: LogLevel;
   registryPath: string;
+  screensSocket?: string;
   engine: Engine;
   channel: string;
   executablePath?: string;
@@ -120,6 +121,7 @@ const environment = z.object({
   WEB_AGENT_DATA_DIR: text,
   WEB_AGENT_DAEMON_PORT: raw.transform(parsePort),
   WEB_AGENT_CHROME_USER_DATA_DIR: text,
+  WEB_AGENT_SCREENS_SOCKET: text,
   WEB_AGENT_OUTPUT_DIR: text,
   WEB_AGENT_SITES_DIR: text,
   WEB_AGENT_LOG_DIR: text,
@@ -216,6 +218,7 @@ function buildConfig(source: NodeJS.ProcessEnv): LoadedConfig {
     logDir: env.WEB_AGENT_LOG_DIR ?? path.join(dataDir, "logs"),
     logLevel: env.WEB_AGENT_LOG_LEVEL,
     registryPath: path.join(dataDir, "daemon.json"),
+    screensSocket: env.WEB_AGENT_SCREENS_SOCKET,
     engine: env.WEB_AGENT_ENGINE,
     channel: env.WEB_AGENT_CHROME_CHANNEL ?? "chrome",
     executablePath: env.WEB_AGENT_CHROME_EXECUTABLE,

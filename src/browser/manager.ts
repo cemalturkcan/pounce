@@ -1,4 +1,4 @@
-import { watchPersonalTabs, openAccountTab } from "../screens/owner-tabs.ts";
+import { watchPersonalTabs, openAccountTab, openPersonalTab } from "../screens/owner-tabs.ts";
 import { hasOtherWindow, nativeTab } from "../screens/window.ts";
 import {
   checkingOpener,
@@ -770,34 +770,14 @@ export class BrowserManager {
     return candidate;
   }
 
-  async openForUser(url: string | undefined) {
-    if (this.lives.agents.starting) {
-      await this.lives.agents.starting;
-      return { launched: false, running: true };
-    }
-    const context = await this.ensureContext("agents");
-    const blank = this.listTabs().find(
-      (tab) =>
-        tab.browser === "agents" &&
-        tab.owner === UNCLAIMED_OWNER &&
-        !tab.openingForUser &&
-        !hiddenTab(tab) &&
-        !tab.page.isClosed() &&
-        tab.page.url() === "about:blank",
+  async openForUser(address = "chrome://newtab/") {
+    const page = await openPersonalTab(await this.ensurePersonalContext());
+    const error = await page.goto(address, { waitUntil: "commit" }).then(
+      () => undefined,
+      (cause: unknown) => messageOf(cause).split("\n")[0],
     );
-    const tab = blank ?? this.adopt(await context.newPage(), this.lives.agents);
-    const target = url ?? "chrome://newtab/";
-    tab.openingForUser = true;
-    let error: string | undefined;
-    try {
-      await tab.page.goto(target, { waitUntil: "commit" });
-    } catch (cause) {
-      error = messageOf(cause).split("\n")[0];
-    } finally {
-      tab.openingForUser = false;
-    }
-    logEvent("launcher_open", { tab: tab.id, url: target, error }, error ? "warn" : "info");
-    const opened = { launched: true, running: false, tab: tab.id, url: tab.page.url() };
+    logEvent("launcher_open", { url: address, error }, error ? "warn" : "info");
+    const opened = { launched: true, running: false, url: page.url() };
     return error ? { ...opened, error } : opened;
   }
 
@@ -1182,7 +1162,6 @@ function orphanTab(tab: Tab) {
 function isBlankForAnyone(tab: Tab) {
   return (
     (tab.owner === UNCLAIMED_OWNER || tab.owner === ORPHANED_OWNER) &&
-    !tab.openingForUser &&
     !hiddenTab(tab) &&
     !tab.page.isClosed() &&
     tab.page.url() === "about:blank"

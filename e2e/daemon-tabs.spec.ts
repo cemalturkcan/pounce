@@ -6,9 +6,10 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { z } from "zod";
 import { sleep } from "../src/shared/async.ts";
-import { healthy, type SpawnedDaemon, spawnDaemon } from "../tests/daemon.ts";
+import { freePort, healthy, type SpawnedDaemon, spawnDaemon } from "../tests/daemon.ts";
 import { callTool, okTool } from "../tests/mcpHarness.ts";
 import { startFixture, type Fixture } from "./fixture.ts";
+import { connectSocket } from "./screens-peer.ts";
 
 const jsonValue = z.json();
 const jsonObject = z.record(z.string(), jsonValue);
@@ -241,50 +242,67 @@ async function postOpen(port: number, body: string, headers: Record<string, stri
 
 const tabLines = (list: string) => list.split("\n").filter((line) => /^t\d+ \[/.test(line));
 
-test("POST /open launches Chrome with exactly one user-owned page at the URL, then reports a running browser", async () => {
-  const daemon = await startDaemon(path.join(workDir, "open"));
-  const url = `${fixture.url}/article`;
-  const cold = await postOpen(daemon.port, JSON.stringify({ url }));
-  expect(cold.status).toBe(200);
-  expect(cold.json?.launched).toBe(true);
-  expect(cold.json?.running).toBe(false);
-  expect(String(cold.json?.tab)).toMatch(/^t\d+$/);
-  expect(cold.json?.url).toBe(url);
+const ownedTabs = z.object({
+  to: z.literal("owner_list"),
+  tabs: z.array(z.object({ address: z.string() })),
+});
 
+async function openDaemon(name: string) {
+  const dataDir = path.join(workDir, name);
+  await mkdir(dataDir, { mode: 0o700 });
+  const daemon = await startDaemon(dataDir, { XDG_RUNTIME_DIR: dataDir });
+  const peer = await connectSocket(path.join(dataDir, "pounce", "screens.sock"));
+  let id = 0;
+  async function owned() {
+    id += 1;
+    peer.send({ kind: "owner_list", id });
+    return ownedTabs.parse(await peer.done(id)).tabs.map((tab) => tab.address);
+  }
+  return { daemon, owned, end: () => peer.socket.destroy() };
+}
+
+test("POST /open opens each page in the owner's browser and none among the agents' tabs", async () => {
+  const { daemon, owned, end } = await openDaemon("open");
+  const [first, second] = [`${fixture.url}/article`, `${fixture.url}/doc`];
+  expect(await postOpen(daemon.port, JSON.stringify({ url: first }))).toStrictEqual({
+    status: 200,
+    json: { launched: true, running: false, url: first },
+  });
+  expect(await postOpen(daemon.port, JSON.stringify({ url: second }))).toStrictEqual({
+    status: 200,
+    json: { launched: true, running: false, url: second },
+  });
+  expect(await owned()).toEqual(expect.arrayContaining([first, second]));
   const client = await connect(daemon);
-  const state = await call(client, "tabs");
-  const registry = jsonObject.parse(
-    await Bun.file(path.join(workDir, "open", "daemon.json")).json(),
-  );
-  expect(registry.profileDir).toBe(z.string().parse(state.structured?.profile));
-  const listed = tabLines(state.text);
-  expect(listed).toStrictEqual([`${cold.json?.tab} [unclaimed] ${url} "Fixture Article" [agents]`]);
+  await ok(client, "navigate", { url: `${fixture.url}/form` });
+  const listed = await ok(client, "tabs");
+  expect([first, second].filter((address) => listed.includes(address))).toEqual([]);
+  end();
+  await stopDaemon(daemon);
+});
 
-  const warm = await postOpen(daemon.port, JSON.stringify({ url: `${fixture.url}/doc` }));
-  expect(warm.status).toBe(200);
-  expect(warm.json).toStrictEqual({ launched: false, running: true });
-  expect(tabLines(await ok(client, "tabs")).length).toBe(1);
-
-  const own = openedId(await ok(client, "navigate", { url: fixture.url }));
-  expect(own).not.toBe(cold.json?.tab);
-  expect(tabLines(await ok(client, "tabs")).length).toBe(2);
+test("POST /open answers with the reason when the page does not load", async () => {
+  const { daemon, end } = await openDaemon("open-failed");
+  const url = `http://127.0.0.1:${freePort()}/`;
+  const { status, json } = await postOpen(daemon.port, JSON.stringify({ url }));
+  expect(status).toBe(200);
+  expect(json?.launched).toBe(true);
+  expect(json?.error).toContain("ERR_CONNECTION_REFUSED");
+  end();
   await stopDaemon(daemon);
 });
 
 test("POST /open without a URL opens the new tab page, and the route keeps the loopback checks", async () => {
-  const daemon = await startDaemon(path.join(workDir, "open-blank"));
+  const { daemon, owned, end } = await openDaemon("open-blank");
   expect((await postOpen(daemon.port, "{}", { origin: "https://evil.test" })).status).toBe(403);
   expect((await postOpen(daemon.port, "not json")).status).toBe(400);
   expect((await postOpen(daemon.port, JSON.stringify({ url: 42 }))).status).toBe(400);
   expect((await fetch(`http://127.0.0.1:${daemon.port}/open`)).status).toBe(405);
 
-  const cold = await postOpen(daemon.port, "");
-  expect(cold.status).toBe(200);
-  expect(cold.json?.launched).toBe(true);
-  expect(String(cold.json?.url)).toMatch(/^chrome:\/\/new/);
-  const client = await connect(daemon);
-  const listed = tabLines(await ok(client, "tabs"));
-  expect(listed.length).toBe(1);
-  expect(listed[0] ?? "").toMatch(new RegExp(`^${cold.json?.tab} \\[unclaimed\\] chrome://new`));
+  const opened = await postOpen(daemon.port, "");
+  expect(opened.status).toBe(200);
+  expect(String(opened.json?.url)).toMatch(/^chrome:\/\/new/);
+  expect(await owned()).toContainEqual(expect.stringMatching(/^chrome:\/\/new/));
+  end();
   await stopDaemon(daemon);
 });

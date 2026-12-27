@@ -197,6 +197,12 @@ export function watchPersonalTabs(
   });
 }
 
+export async function openPersonalTab(context: BrowserContext) {
+  const state = contexts.get(context);
+  if (!state) throw ended();
+  return state.newTab();
+}
+
 export async function openAccountTab(context: BrowserContext, windowId: number, marker: string) {
   const state = contexts.get(context);
   if (!state?.control) return false;
@@ -273,7 +279,7 @@ class PersonalBrowser {
     if (result.code !== 0 || result.stdout.trim() !== "ok")
       throw new ScreenError("failed", "Could not bring the personal window forward.");
   }
-  async open(address: string) {
+  async newTab() {
     if (!this.context.pages().length) {
       const browser = this.context.browser();
       if (!browser) throw ended();
@@ -285,8 +291,7 @@ class PersonalBrowser {
           session.send("Target.createTarget", { url: marker, newWindow: true }),
         ]);
         await this.show(page);
-        await page.goto(address, { waitUntil: "commit" });
-        return;
+        return page;
       } finally {
         await session.detach();
       }
@@ -314,7 +319,7 @@ class PersonalBrowser {
     ]);
     await page.bringToFront();
     await this.show(page);
-    await page.goto(address, { waitUntil: "commit" });
+    return page;
   }
   async move(personal: Personal, windowId: number, place: number) {
     if (windowId === this.accountWindow || !(await this.windows()).some((w) => w.id === windowId))
@@ -465,8 +470,14 @@ function edits() {
         if (element.files?.length) return true;
         if (element.type === "radio" || element.type === "checkbox")
           changed ||= element.checked !== element.defaultChecked;
-        else if (!["submit", "button", "reset", "image", "hidden", "file"].includes(element.type))
-          changed ||= element.value !== element.defaultValue;
+        else if (!["submit", "button", "reset", "image", "hidden", "file"].includes(element.type)) {
+          const fresh = document.createElement("input");
+          for (const name of ["type", "min", "max", "step", "value"]) {
+            const value = element.getAttribute(name);
+            if (value !== null) fresh.setAttribute(name, value);
+          }
+          changed ||= element.value !== fresh.value;
+        }
       }
       if (element instanceof HTMLTextAreaElement)
         changed ||= element.value !== element.defaultValue;
@@ -681,7 +692,8 @@ export async function ownerTabs(
   const state = context && contexts.get(context);
   if (!state) throw ended();
   if (kind === "owner_open") {
-    await state.open(request.address);
+    const page = await state.newTab();
+    await page.goto(request.address, { waitUntil: "commit" });
     return { message: { kind: "done", id, to: kind } };
   }
   if ("tab" in request && manager.peekTab(request.tab)) throw missing();

@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { once } from "node:events";
 import { createConnection, type Socket } from "node:net";
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -59,6 +59,35 @@ afterAll(async () => {
   await daemon?.stop();
   await fixture?.close();
   await rm(workDir, { recursive: true, force: true });
+});
+
+test("a daemon takes its screens socket from config.json", async () => {
+  const home = path.join(workDir, "home");
+  const file = path.join(workDir, "second", "screens.sock");
+  await mkdir(path.join(home, ".config", "pounce"), { recursive: true });
+  await writeFile(
+    path.join(home, ".config", "pounce", "config.json"),
+    JSON.stringify({ env: { WEB_AGENT_SCREENS_SOCKET: file } }),
+  );
+  const second = await spawnDaemon(path.join(workDir, "second-data"), {
+    HOME: home,
+    XDG_CONFIG_HOME: undefined,
+    XDG_RUNTIME_DIR: workDir,
+  });
+  try {
+    expect((await stat(file).catch(() => undefined))?.isSocket(), second.stderr()).toBe(true);
+  } finally {
+    await second.stop();
+  }
+});
+
+test("a second daemon on the same screens socket names the variable that parts them", async () => {
+  const second = await spawnDaemon(path.join(workDir, "second-data"), { XDG_RUNTIME_DIR: workDir });
+  try {
+    expect(second.stderr()).toContain("WEB_AGENT_SCREENS_SOCKET");
+  } finally {
+    await second.stop();
+  }
 });
 
 test("the session end tool names the private screens socket", async () => {

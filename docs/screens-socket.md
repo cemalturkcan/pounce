@@ -13,7 +13,9 @@ The types are in [`src/screens/messages.ts`](../src/screens/messages.ts). A samp
   folder has mode `0700` and the socket `0600`, so only the user who runs pounce can open it. There is no key and no port.
 - The tool `close_session_tabs` names the absolute path in its `_meta`, under `com.cemalturkcan.turp/screens`.
 - **Filled:** Only the daemon serves screens. Without an absolute `XDG_RUNTIME_DIR` it advertises no socket. The socket
-  must stay below that directory. A live socket or another file is never replaced; a stale socket is reclaimed.
+  must stay below that directory. A live socket or another file is never replaced; a stale socket is reclaimed. A second
+  daemon of the same user does not start on a socket another one serves, and names the variable. The variable counts
+  from `config.json` as from the environment.
 - Several programs may be connected at once. Each is told of every tab; pictures, sound and answers go to the one that
   asked for them.
 
@@ -56,7 +58,7 @@ request is answered once, with `done` or `error`, both with its `id`. `to` in `d
 | `version`           | the other side speaks another version; the connection closes. `id` is `null`                        |
 | `invalid`           | the message is not as described here. `id` is `null` when it could not be read                      |
 | `unknown_kind`      | there is no such kind                                                                               |
-| `not_there_yet`     | this pounce knows the kind and cannot do it                                                         |
+| `not_there_yet`     | this pounce knows the kind and cannot do it; the present one says it to no kind                     |
 | `unknown_tab`       | the tab is not open, or it is none this request may touch                                           |
 | `unknown_session`   | no such MCP session is open                                                                         |
 | `unknown_view`      | this connection watches no such view                                                                |
@@ -159,6 +161,8 @@ A tab:
 - `surface` is `page`, or `window` for the whole window of the job, only in the agents' browser. While a view shows the
   window, pounce keeps its tab in front there and says with `front` when the owner goes to another one. The view still
   names the first tab then, and its pictures stop until Turp watches the other one.
+- **Filled:** Every job has its window whole on the virtual display, in its upper left corner when Chrome put it beyond the
+  edge, however many jobs have one.
 - **Filled:** A session is the job boundary. Only a headed agents' browser on its own virtual display can show a
   window. Tabs that share cookies go together in one native window. Chrome keeps different cookie stores in
   separate native windows; the job view also offers its other tabs without moving them between stores. A change
@@ -256,7 +260,8 @@ comes once, and the question is forgotten with it. `expect` for a secret tab is 
   expectation ends with its tab, without a word.
 - **Filled:** While a program is connected, the tool `handoff` brings no window forward, notifies nobody and does not wait. It
   answers at once with the tab, what is needed and when it is done, and the agent asks its owner with that. Without such a
-  program it works as before.
+  program it works as before: it notifies and waits. The tab is not on the owner's desktop then, so only a step that is
+  done elsewhere, such as an approval on a phone, can be done.
 
 ### What stays covered
 
@@ -398,11 +403,13 @@ was not sent yet is not closed when the owner says stop. Without a running brows
   The agents' own window is never a destination. A new personal tab goes in the last used personal window or,
   if there is none, in a new one. On Hyprland only an explicit personal open or front brings the named window
   out of the silent workspace; the agents’ window stays there. The private ids last for the life of the native tabs and are not recycled.
+- **Filled:** `pounce open` and `POST /open` open a personal tab in the same way as `owner_open`, with or without a program at
+  the socket.
 - **Filled:** Pounce stops page input and pauses the renderers for the final check. A missing frame, an incomplete
   inspection within the normal action deadline or a page whose state cannot be confirmed means `unknown`. A pending
   request carrying an upload, a download or an unsent file means `transfer`. Edited fields, editors and leave prompts
-  mean `typed`. A tab playing sound or capturing media, or the front tab of a window looked at within a minute,
-  stays `in_use`. A tab kept open resumes; closing uses the inspected target, never a lookup by address or position.
+  mean `typed`; a field that holds what Chrome itself puts there, as in a colour or a range, does not. A tab playing
+  sound or capturing media, or the front tab of a window looked at within a minute, stays `in_use`. A tab kept open resumes; closing uses the inspected target, never a lookup by address or position.
 
 ## When the connection ends
 

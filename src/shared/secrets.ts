@@ -157,7 +157,7 @@ const quotedPrintable = (text: string) =>
     )
     .join("");
 
-export function writtenForms(value: string) {
+function writtenForms(value: string) {
   const uri = encodeURIComponent(value);
   const markup = value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const attribute = markup.replace(/"/g, "&quot;");

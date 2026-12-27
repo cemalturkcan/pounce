@@ -1,4 +1,7 @@
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
+import { AgentDisplay } from "../src/browser/foreground.ts";
+import { agentDisplays } from "../src/browser/launch.ts";
+import { inSequence } from "../src/shared/async.ts";
 import { useMcpHarness } from "../tests/mcpHarness.ts";
 import { connectPeer, serveScreens, takeTab, type Peer } from "./screens-peer.ts";
 
@@ -311,6 +314,20 @@ test("a different job's tab never shares the watched window, including later ope
   expect(await winId(c)).not.toBe(await winId(a));
 });
 
+test.each([
+  ["shared", {}],
+  ["local", { address: "http://localhost/" }],
+])("every job shows its own %s window whole, however many are open", async (_store, place) => {
+  peer = await connectPeer(harness);
+  const jobs = await inSequence(["one", "two", "three", "four"], async (owner) => {
+    const tab = await harness.deps.manager.openTab(owner, "agents", "agent", place);
+    await watch(tab);
+    return tab;
+  });
+  const pictures = await inSequence(jobs, (tab) => watch(tab));
+  expect(new Set(pictures.map(({ width, height }) => `${width}x${height}`)).size).toBe(1);
+});
+
 test("local and clean cookie stores are selectable from the job window", async () => {
   peer = await connectPeer(harness);
   const a = await open("Page");
@@ -345,6 +362,43 @@ test("two views keep the agent behind until the last one leaves", async () => {
     () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
   );
   expect(await active(b)).toBe(true);
+});
+
+test("a button let go as the window's view ends does not stay down for the next one", async () => {
+  peer = await connectPeer(harness);
+  const tab = await open("Pressed");
+  const { page } = tab;
+  await page.evaluate(() => {
+    document.addEventListener("mousedown", () => {
+      document.body.dataset.presses = String(Number(document.body.dataset.presses ?? 0) + 1);
+    });
+  });
+  await watch(tab);
+  const browser = page.context().browser();
+  const display = browser && agentDisplays.get(browser);
+  if (!display) throw new Error("No display");
+  const press = async (end: (x: AgentDisplay) => void) => {
+    const x = await AgentDisplay.open(display);
+    const { width, height, ...at } = await x.focused();
+    x.move(at.x + width / 2, at.y + height / 2);
+    x.button(1, true);
+    await x.focused();
+    end(x);
+  };
+  await press((x) => {
+    for (let picture = 0; picture < 20; picture += 1)
+      void x.pixels({ x: 0, y: 0, width: 1920, height: 1080 }).catch(() => undefined);
+    Bun.sleepSync(20);
+    x.button(1, false);
+    x.close();
+  });
+  await press((x) => {
+    x.button(1, false);
+    x.close();
+  });
+  await page.waitForFunction(() => document.body.dataset.presses === "2", undefined, {
+    timeout: 5000,
+  });
 });
 
 test("closing the final held tab ends the job window", async () => {

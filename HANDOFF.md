@@ -1,45 +1,126 @@
 # Handoff
 
-State of `feat/hardening`. Runtime: Bun 1.4.5 (`bun src/server.ts`, `--daemon` for the HTTP daemon on `Bun.serve`); there is no Node runtime path any more. The tool set is 28 tools after consolidating 43 (one noun per tool, modes as parameters, no aliases for the old names); clients see the new list after they reconnect. Code is grouped by feature under `src/` (see the project layout in the README). Tests run on `bun:test` with msw for HTTP boundaries. CI (`.github/workflows/ci.yml`) runs `bun run check` and the Playwright-engine e2e on pull requests.
+State of `feat/turp`, on top of `main` (`6ba1e89`): two browsers instead of one, and a socket through which a program shows
+the tabs of the agents to their owner and lets them take part. Made for Turp, usable by any program. It is not in use yet:
+the service that runs on the owner's machine is an older state, and the switch below waits for the owner's word, as does
+pushing the branch.
 
-Gates on Bun 1.4.5 (2026-11-21, after the final review fixes): `bun run check` exit 0 (oxfmt, oxlint `--deny-warnings` with no disable comments, `tsc`, unit 513/513, e2e patchright 300 pass + 9 skip) and `WEB_AGENT_ENGINE=playwright bun run test:e2e` 305 pass + 1 skip, 0 fail; `bun test src` three times in a row 513/513 each. The skips are `skipIf` cases that do not apply to the engine: console-hook cases that need page-call capture (patchright) and one patchright-only case (playwright).
+What it does and how to talk to it is in [docs/screens-socket.md](docs/screens-socket.md), settings and folders in
+[docs/configuration.md](docs/configuration.md), the layout of the code and how to test it in
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
-## Recording
+## What a client that knows nothing of screens notices
 
-`recording` (src/browser/recording.ts, src/tools/recording.ts) records a tab to mp4 through the system ffmpeg; see the README section. Covered by `src/browser/recording.spec.ts` (frame timing, ffmpeg arguments, the recording life cycle with the screencast and ffmpeg mocked) and `e2e/recording.spec.ts` on both engines (headless; the background-tab case brings another tab to the front). A headed run with the recorded tab behind the user's tab was not part of the test suite.
+The 28 tools of before are there with their names, and take what they took; `close_session_tabs` is new, and `navigate` has
+`browser` and `self_made` besides. What differs, all of it meant:
 
-## Downloads
+- **`navigate` without `browser` opens in the agents' browser**, whose profile (`agents-profile`) starts empty. The profile
+  of before, with its sign-ins, is now that of the owner's browser, which an agent asks for with `browser: "owner"`.
+- A tab opened as `about:blank` in the shared cookies does not go to a local address afterwards; a new tab does.
+- The owner's browser takes public addresses only, and none of the mock and response tools.
+- `tabs` names the browser of each tab and both profiles.
+- The tabs of a session are closed when it ends or is lost. Without the socket a lost session still leaves them orphaned.
+- `pounce open` and links from other apps open in the owner's browser, in front of them, and are out of reach of the tools.
+- The windows of the agents are not on the desktop. Without a program at the socket `handoff` still notifies and waits, but
+  the owner cannot do the step in the page; what can be done elsewhere, such as an approval on a phone, works.
 
-Downloads are saved by src/browser/tab-watch.ts into the folder src/browser/downloads.ts picks (Chrome's `download.default_directory` from `<profile>/Default/Preferences`, read again for each download; else `XDG_DOWNLOAD_DIR` from `user-dirs.dirs`; else `~/Downloads`). A download in an unclaimed tab that no tool, script or collect run is driving is the user's and keeps its name there; every other one goes to `<folder>/agent`. Names are claimed with an exclusive create and numbered like Chrome (`name (1).ext`). `read_page` on a binary tab still writes to `output/downloads`. Covered by `src/browser/downloads.spec.ts`, `src/browser/tab-watch.spec.ts` and `e2e/downloads.spec.ts` on both engines.
+## The switch
 
-## Script worker
+One operation, on the owner's word. **It closes every tab of that Chrome**, those of other agents too, so nobody should be at
+work in it. Names below: `TREE` is the folder the service runs in, `DATA` its `WEB_AGENT_DAEMON_DATA_DIR`, `UNIT` the name of
+the service (`systemctl --user cat <unit>` shows all three), `REPO` a clone with this branch.
 
-`run_script` runs each script, foreground or background, in its own worker thread (src/script/worker.ts); src/script/host.ts is the main-thread side and src/script/wire.ts the shared message and value encoding. Calls on browser objects block the worker on an `Atomics.wait` while the main thread runs them on the real Playwright object, so synchronous methods (locator chains, `url()`, `on()`) stay synchronous; a call that returns a promise answers with a pending id that is settled by a later message. Class instances come back as handles (released when the worker's proxy is collected, counted so a handle sent again in flight survives), plain data as structured-clone copies, and functions the script passes become callbacks the main thread invokes in the worker (functions given to `evaluate`, `$eval`, `addInitScript` and `waitForFunction` are sent as source). On timeout or cancel the host aborts the script's `signal`, waits up to 200 ms for its listeners, then terminates the worker and removes what the script registered. Covered by `src/script/run.spec.ts`, `src/script/host.spec.ts` and the run_script cases in `e2e/tools-regressions.spec.ts`, `e2e/tools-flow.spec.ts`, `e2e/daemon.spec.ts` and `e2e/visual.spec.ts` on both engines.
+1. **Look first.** `Xvfb` and `ffmpeg` are installed and on the `PATH` of the service, `ExecStart` runs Bun 1.4.5 or newer, and
+   `systemctl --user show-environment` has `WAYLAND_DISPLAY` and `HYPRLAND_INSTANCE_SIGNATURE` (the latter is needed on
+   Wayland). `WEB_AGENT_HEADLESS` is not set to true. Compare `du -sh TREE DATA` with `df -h`: both are saved whole.
+2. **Make the new tree beside the old one**, while the service still runs:
+   ```sh
+   mkdir TREE.new
+   git -C REPO archive feat/turp src skills package.json bun.lock | tar -x -C TREE.new
+   cd TREE.new && bun install --frozen-lockfile --production
+   ```
+   Copy what is the owner's own from `TREE`: `config.json` and `ask-adapter.mjs`, where they exist.
+3. **Stop and save.** The data folder is saved after the stop, or its databases are caught in the middle of a write.
+   ```sh
+   systemctl --user stop UNIT
+   cp -a --reflink=auto DATA DATA.before
+   mv TREE TREE.before && mv TREE.new TREE
+   ```
+4. **Add the surroundings** with `systemctl --user edit --stdin UNIT`; `%t` is `XDG_RUNTIME_DIR`:
+   ```ini
+   [Service]
+   Environment=WEB_AGENT_SCREENS_SOCKET=%t/pounce/screens.sock
+   Environment=XDG_RUNTIME_DIR=%t
+   PassEnvironment=DISPLAY WAYLAND_DISPLAY XAUTHORITY HYPRLAND_INSTANCE_SIGNATURE
+   ```
+   The agents' browser needs no setting: it starts at the first `navigate`, with its profile in `DATA/agents-profile`.
+   `WEB_AGENT_CHROME_EXECUTABLE` names another Chrome for both browsers.
+5. **Start and look.** `systemctl --user start UNIT`; then
+   - `curl -s http://127.0.0.1:29741/healthz` answers, and `$XDG_RUNTIME_DIR/pounce/screens.sock` is there with mode `0600`;
+   - a job of Turp opens a public page: its tab shows live in Turp, and no window, focus or sound came to the desktop;
+   - the owner takes that tab, clicks and gives it back;
+   - `navigate` with `browser: "owner"` to a site they are signed in to shows them signed in, and the desktop stays as it was.
+6. **Then** copy `skills/pounce/SKILL.md` to where the agents read it, and have every agent connect anew: the list of tools changed.
+7. **On a fault put the old folder back:**
+   ```sh
+   systemctl --user stop UNIT
+   mv TREE TREE.failed && mv TREE.before TREE
+   mv DATA DATA.failed && mv DATA.before DATA
+   systemctl --user revert UNIT
+   systemctl --user start UNIT
+   ```
+   `revert` drops every drop-in of the unit; when it had others, remove only the one of step 4 and run `daemon-reload`. What was
+   signed in to or saved after the switch is in `DATA.failed`. Its log (`DATA.failed/logs`) says what went wrong.
+8. When it has held for some days, `TREE.before` and `DATA.before` can go. They hold sign-ins, so they are nobody else's.
+
+Not tried before the switch, because only the owner's machine in use can show it: the real profile, the locked screen, the real
+speakers. The real Chrome has ended before while a sandboxed `srcdoc` page was set through pounce. That scene was played in a
+stand-in browser only, where Chrome stayed; the tools now refuse to set a page in the owner's browser.
+
+## Checked
+
+On Bun 1.5.0 with Chrome: `bun run check` passes, 2134 unit and 2269 e2e tests, 8 skipped; `WEB_AGENT_ENGINE=playwright bun run
+test:e2e` passes, 2232 tests, 45 skipped. The skipped ones are cases that only the other engine has. Every sample of
+`tests/screens-socket` was sent to a running pounce or provoked from it, but `not_there_yet`, which it never says.
+
+The specs of `main`, unchanged, against this code: 1379 pass and 189 fail, each through one of the differences listed above; the
+same specs in this branch are changed for exactly those. The switch and the way back were rehearsed with a stand-in service and
+data folder: production packages, `healthz`, socket, one tab, then the old tree on the saved data.
+
+One hour of dense use (`e2e/dense-use.ts`, four sessions, 41,000 tool calls, 14,116 tabs opened and closed, about 18 open at a
+time, two live views and personal tabs beside them), memory as proportional set size in MiB, the mean of each quarter:
+
+| Part                          | 1st  | 2nd  | 3rd  | 4th  | Highest | After, no tab open |
+| ----------------------------- | ---- | ---- | ---- | ---- | ------- | ------------------ |
+| daemon                        | 320  | 361  | 355  | 349  | 494     | 304                |
+| agents' browser               | 1111 | 1143 | 1223 | 1223 | 1526    | 636                |
+| owner's browser               | 395  | 400  | 432  | 425  | 527     | 434                |
+| Xvfb, ffmpeg and script hosts | 77   | 76   | 83   | 84   |         | 33                 |
+
+Nothing crashed and no tab was left. What was refused was meant to be: tabs that had just closed, input to a page that had moved on, tabs
+the owner had in hand, a hover on a page without height. One thing is open: `listen` answered `failed` 76 times. In the
+one case looked at, the capture inside a tab with cookies of its own did not start; why was not found.
+
+## How things are built
+
+- **Two browsers** (`src/browser/manager.ts`, `src/browser/launch.ts`). The agents' browser has an Xvfb display of 1920 × 1080
+  without a window manager; the owner's one stands on a silent Hyprland workspace or a hidden X11 display until the owner
+  opens something. Every tab of an agent in the shared cookies has a window of its job, and local cookies have a window of
+  their own.
+- **Recording** (`src/browser/recording.ts`) records a tab to mp4 through the system ffmpeg.
+- **Downloads** (`src/browser/tab-watch.ts`, `src/browser/downloads.ts`) go to the folder set in Chrome, those of agents to
+  `agent` below it. Names are claimed with an exclusive create and numbered like Chrome (`name (1).ext`).
+- **Scripts.** `run_script` runs each script, foreground or background, in its own worker thread (src/script/worker.ts); src/script/host.ts is the main-thread side and src/script/wire.ts the shared message and value encoding. Calls on browser objects block the worker on an `Atomics.wait` while the main thread runs them on the real Playwright object, so synchronous methods (locator chains, `url()`, `on()`) stay synchronous; a call that returns a promise answers with a pending id that is settled by a later message. Class instances come back as handles (released when the worker's proxy is collected, counted so a handle sent again in flight survives), plain data as structured-clone copies, and functions the script passes become callbacks the main thread invokes in the worker (functions given to `evaluate`, `$eval`, `addInitScript` and `waitForFunction` are sent as source). On timeout or cancel the host aborts the script's `signal`, waits up to 200 ms for its listeners, then terminates the worker and removes what the script registered.
 
 ## Deferred, with reasons
 
 - **Async iteration over browser objects** (for example the stream of `download.createReadStream()`) is not bridged; a script reads such data with `download.path()` or `saveAs()` instead. `fetch` runs inside the worker, so its bodies iterate as usual.
 - **Cyclic plain values** cannot be passed between the script and the browser objects; they fail with a stack overflow error.
 - **exposeFunction with patchright** never calls the function from the page (patchright limitation, also outside scripts); the e2e case for it runs on the Playwright engine only.
-
 - **routeWebSocket** registrations made by a script cannot be removed when the script ends; Playwright has no API for it.
 - **Tool-choice eval misses.** In the 16-task eval, measured before the tool consolidation, `product-price` read the page as plain text before asking for its structured data (now both `read_page`, `format: "text"` and `format: "structured"`; the eval tasks were updated but not run again), and `staging-layout` and `figma-match` pick the right tool first but then re-read the images themselves. Descriptions are not the lever there.
 - **Logger after a long stall.** After an event-loop stall of about 10 s the log write timer fires late, reports one failed write and only counts later failures.
 - **ERR_BLOCKED_BY_ADMINISTRATOR** policy lookup is covered by unit tests only; reproducing it end to end needs a policy file under `/etc`.
 - **Auto-consent** clicks inside consent containers only; a site with an unusual banner structure may still need `dismiss_overlays` or a click.
-- **Background throttling flags** (`--disable-background-timer-throttling`, `--disable-renderer-backgrounding`) stay on because agent work in background tabs depends on them; they cost CPU when many user tabs are open in the shared browser.
-
-## Deploy
-
-The live daemon (`~/.config/web-agent-mcp`, systemd user unit `claude-code-pair-web-agent.service`) still runs an older commit on Node; deploying this branch is left to the owner. `~/code/notes/web-agent-deploy.sh [ref]` (default `feat/hardening`) deploys the committed tree, not the working tree:
-
-1. It extracts `src` and `skills` of the ref (without spec files) plus `package.json` and `bun.lock` into a staging folder next to the target and runs `bun install --frozen-lockfile --production` there. `WEB_AGENT_DEPLOY_STAGE_ONLY=1` stops after this step; `WEB_AGENT_DEPLOY_TARGET` deploys to another folder.
-2. It stops the service, moves the current tree aside, moves the staged tree in, starts the service and waits for `http://127.0.0.1:29741/healthz`.
-3. If any step fails after the swap, it restores the previous tree and starts the service again.
-4. It copies `skills/web-agent-browser/SKILL.md` to `~/.claude/skills/web-agent-browser/SKILL.md`.
-
-Before the first deploy of this branch, change the unit (back it up first): `ExecStart` currently runs `/usr/bin/node src/server.ts --daemon` and must run `/home/cemalturkcan/.bun/bin/bun src/server.ts --daemon` (bun is not on the systemd PATH), then `systemctl --user daemon-reload`. The first Bun deploy also leaves npm leftovers in the target (`package-lock.json`); remove them by hand. Restarting the daemon closes every tab of the agent Chrome.
-
-## Not done by the hardening run
-
-- **claude-code-pair** keeps its local commits and an older submodule pin; the owner no longer uses it.
+- **Background throttling flags** (`--disable-background-timer-throttling`, `--disable-renderer-backgrounding`) stay on because agent work in background tabs depends on them; they cost CPU when many tabs are open.
+- **`not_there_yet`** is in the protocol for a later pounce; this one says it to no kind.

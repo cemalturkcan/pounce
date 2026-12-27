@@ -87,10 +87,9 @@ beforeAll(async () => {
   fixture = await startFixture();
   workDir = await mkdtemp(path.join(tmpdir(), "web-agent-session-end-"));
   daemon = await start("shared");
-  await fetch(`http://127.0.0.1:${daemon.port}/open`, {
-    method: "POST",
-    body: JSON.stringify({ url: `${fixture.url}/article` }),
-  });
+  const first = await connect();
+  await open(first, "/article");
+  await endTabs(first);
 });
 
 afterAll(async () => {

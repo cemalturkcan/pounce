@@ -15,7 +15,7 @@ import { type Config, loadConfig, loadConfigLeniently } from "./config/config.ts
 import { SERVER_VERSION } from "./config/version.ts";
 import { ensureDaemon } from "./cli/daemon-control.ts";
 import { proxyStdioToDaemon } from "./cli/mcp-proxy.ts";
-import { launchDetached, openBrowser } from "./cli/open.ts";
+import { openBrowser } from "./cli/open.ts";
 import { runInstall } from "./install/install.ts";
 import { desktopNotifier } from "./shared/notify.ts";
 import {
@@ -87,9 +87,8 @@ async function runCommand(config: Config, command: string, rest: string[]) {
   if (command === "daemon") return runDaemonCommand(config, rest[0]);
   if (command === "import-profile") return runImport(config, rest);
   if (command === "open") {
-    process.exitCode = await openBrowser(config, rest, {
+    process.exitCode = await openBrowser(rest, {
       ensure: () => ensureDaemon(config),
-      launch: launchDetached,
       notify: desktopNotifier,
     });
     return;

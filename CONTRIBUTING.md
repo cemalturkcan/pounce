@@ -2,8 +2,8 @@
 
 ## Setup
 
-You need Bun 1.4.5 or newer, Google Chrome, `pdftotext` (poppler-utils) for the PDF cases and `ffmpeg` for the
-recording cases.
+You need Bun 1.4.5 or newer, Google Chrome, `Xvfb` for the cases with a window, `pdftotext` (poppler-utils) for the PDF
+cases, `ffmpeg` for the recording and live picture cases and PipeWire for the sound cases.
 
 ```sh
 bun install --frozen-lockfile
@@ -11,14 +11,18 @@ bun src/server.ts --version
 ```
 
 Bun runs the TypeScript sources directly; there is no build step for development. `bun src/server.ts` takes the same
-commands as the `pounce` binary. To run a daemon from source next to an installed pounce, give it its own port and
-data dir; `daemon start` starts the installed systemd service only when that service serves the same port and data dir.
+commands as the `pounce` binary. To run a daemon from source next to an installed pounce, give it its own port,
+data dir and screens socket; `daemon start` starts the installed systemd service only when that service serves the same port and data dir.
 
 ```sh
 export WEB_AGENT_DAEMON_PORT=39001 WEB_AGENT_DAEMON_DATA_DIR=/tmp/pounce-dev
+export WEB_AGENT_SCREENS_SOCKET=$XDG_RUNTIME_DIR/pounce-dev/screens.sock
 bun src/server.ts daemon start
 bun src/server.ts daemon stop
 ```
+
+`bun scripts/copy-daemon.ts start|stop|status` runs a copy that is apart in everything: its own data dir, port, display
+and socket, no sound, no keyring and no stored credentials.
 
 ## Checks
 
@@ -51,6 +55,16 @@ refresh it after adding or growing a spec with
 CI (`.github/workflows/ci.yml`) runs on pull requests and by hand: one job lints the workflows with actionlint and runs
 `bun run check`, the other runs the e2e suite on the Playwright engine.
 
+`e2e/dense-use.ts` is no spec: it keeps a copy busy with four sessions, a program at the screens socket and personal tabs,
+and writes the memory of the daemon and of both browsers every 15 seconds. It wants an absolute folder and the minutes:
+
+```sh
+bun e2e/dense-use.ts /tmp/pounce-dense 60     # memory.jsonl there, calls and problems on stdout
+```
+
+`tests/screens-socket/` holds a sample of every message of the socket. `e2e/screens-samples.spec.ts` sends each request to a
+running pounce and provokes each message it sends; a new sample without a scene there fails.
+
 `eval/` holds evaluations that call the real Claude Code CLI or model, so they are not part of `bun run test`:
 
 ```sh
@@ -64,6 +78,7 @@ bun eval/browse-record.ts                     # record ask_pages browsing for e2
 
 `src/server.ts` is the entry point. Code under `src/` is grouped by feature: `cli/` and `install/` for the commands,
 `server/` for the daemon, `config/`, `tools/` for the MCP tools, `browser/` and `page/` for Chrome and page work,
+`screens/` for the socket of [docs/screens-socket.md](docs/screens-socket.md),
 `script/` for `run_script`, `ask/` and `browse/` for `ask_pages`, `visual/` for `compare_design`, `log/`, `overlays/`
 and `shared/`. `skills/pounce/SKILL.md` is the guide agents read; the installer copies it.
 

@@ -15,7 +15,7 @@ const connections = new WeakMap<AbortSignal, Map<string, Expected>>();
 
 const pathOf = (url: URL) => url.pathname.replace(/\/+$/, "");
 
-export function addressHolds(wanted: URL, address: string) {
+function addressHolds(wanted: URL, address: string) {
   const present = URL.parse(address);
   if (!present || present.protocol !== wanted.protocol || present.host !== wanted.host)
     return false;

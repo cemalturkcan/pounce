@@ -5,13 +5,14 @@ pounce somewhere unusual.
 
 ## Folders
 
-| What       | Where                                                          | Notes                                                                                                                  |
-| ---------- | -------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| Binary     | `$XDG_BIN_HOME/pounce`, else `~/.local/bin/pounce`             | Left alone when pounce runs from a package manager (`bun add -g`)                                                      |
-| Config dir | `$XDG_CONFIG_HOME/pounce`, else `~/.config/pounce`             | Holds `config.json` and an optional `ask-adapter.mjs`                                                                  |
-| Data dir   | `$XDG_DATA_HOME/pounce`, else `~/.local/share/pounce`          | Holds `profile/`, `output/`, `sites/`, `logs/` and the daemon registry `daemon.json`                                   |
-| Service    | `$XDG_CONFIG_HOME/systemd/user/pounce.service`                 | See [Service](#service)                                                                                                |
-| Downloads  | Chrome's `download.default_directory`, else `XDG_DOWNLOAD_DIR` | From the profile's preferences and `user-dirs.dirs`, else `~/Downloads`; agents' downloads go to its `agent` subfolder |
+| What       | Where                                                          | Notes                                                                                                                                        |
+| ---------- | -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| Binary     | `$XDG_BIN_HOME/pounce`, else `~/.local/bin/pounce`             | Left alone when pounce runs from a package manager (`bun add -g`)                                                                            |
+| Config dir | `$XDG_CONFIG_HOME/pounce`, else `~/.config/pounce`             | Holds `config.json` and an optional `ask-adapter.mjs`                                                                                        |
+| Data dir   | `$XDG_DATA_HOME/pounce`, else `~/.local/share/pounce`          | Holds `profile/` (your browser), `agents-profile/` (the agents' browser), `output/`, `sites/`, `logs/` and the daemon registry `daemon.json` |
+| Service    | `$XDG_CONFIG_HOME/systemd/user/pounce.service`                 | See [Service](#service)                                                                                                                      |
+| Socket     | `$XDG_RUNTIME_DIR/pounce/screens.sock`                         | For programs that show and use the tabs; see [screens-socket.md](screens-socket.md)                                                          |
+| Downloads  | Chrome's `download.default_directory`, else `XDG_DOWNLOAD_DIR` | From the preferences of each profile and `user-dirs.dirs`, else `~/Downloads`; agents' downloads go to its `agent` subfolder                 |
 
 Older installs used other names. When the new folder does not exist and the old one does, the old one is used and
 nothing is moved:
@@ -63,29 +64,30 @@ runs in the `env` field of `config.json`, adding to those saved by earlier runs,
 holds that choice, and a saved one is dropped. A variable set in the environment overrides the saved value; to drop
 a saved one, delete it from `env` and restart the daemon.
 
-| Variable                                                   | Default                                                  | Purpose                                                                                          |
-| ---------------------------------------------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `WEB_AGENT_DAEMON_DATA_DIR` / `WEB_AGENT_DATA_DIR`         | the data dir above                                       | Data dir                                                                                         |
-| `WEB_AGENT_DAEMON_PORT`                                    | `29741`                                                  | Daemon port on `127.0.0.1`                                                                       |
-| `WEB_AGENT_CHROME_USER_DATA_DIR`                           | `<data dir>/profile`                                     | Chrome profile the browser runs on                                                               |
-| `WEB_AGENT_OUTPUT_DIR`                                     | `<data dir>/output`                                      | Bulky results: snapshots, collected pages, screenshots, network exports, recordings              |
-| `WEB_AGENT_SITES_DIR`                                      | `<data dir>/sites`                                       | Per-site notes kept by `site`                                                                    |
-| `WEB_AGENT_LOG_DIR`                                        | `<data dir>/logs`                                        | Daemon log                                                                                       |
-| `WEB_AGENT_LOG_LEVEL`                                      | `info`                                                   | `debug`, `info`, `warn` or `error`; `debug` adds the start of every tool result                  |
-| `WEB_AGENT_ENGINE`                                         | `patchright`                                             | `patchright` or `playwright`                                                                     |
-| `WEB_AGENT_CHROME_CHANNEL` / `WEB_AGENT_CHROME_EXECUTABLE` | `chrome`                                                 | Which browser to launch                                                                          |
-| `WEB_AGENT_HEADLESS`                                       | headed when `DISPLAY` or `WAYLAND_DISPLAY` is set        | `true`/`1` or `false`/`0`                                                                        |
-| `WEB_AGENT_CHROME_SANDBOX`                                 | `true`                                                   | `false` for containers without unprivileged user namespaces                                      |
-| `WEB_AGENT_CHROME_POLICY_DIRS`                             | `/etc/opt/chrome/policies/*`, `/etc/chromium/policies/*` | Colon-separated folders searched for the policy behind `ERR_BLOCKED_BY_ADMINISTRATOR`            |
-| `WEB_AGENT_PASSWORD_STORE`                                 | `gnome-libsecret`                                        | Chrome password store, so copied cookies and passwords decrypt                                   |
-| `WEB_AGENT_DEFAULT_LOCALE`                                 | Chrome's own                                             | Browser locale for every tab, such as `en-US`                                                    |
-| `WEB_AGENT_DEFAULT_TIMEZONE_ID`                            | the system's                                             | Time zone for every tab, such as `Europe/Berlin`                                                 |
-| `WEB_AGENT_DEFAULT_LAUNCH_ARGS`                            |                                                          | Extra Chrome flags, each starting with `--`                                                      |
-| `WEB_AGENT_SECRETS`                                        | `gopass`                                                 | `gopass` or `none`; the store `fill` reads `secret` from                                         |
-| `WEB_AGENT_AUTO_CONSENT`                                   | `accept`                                                 | Cookie banners on agent tabs: `accept`, `reject` or `off`                                        |
-| `WEB_AGENT_CONSOLE_HOOK`                                   | `local`                                                  | Where patchright captures the page's own console calls: `local` dev hosts, `all` sites, or `off` |
-| `WEB_AGENT_ASK_ADAPTER`                                    |                                                          | Absolute path of an adapter module; overrides the `ask` setting, `off` included                  |
-| `ANTHROPIC_API_KEY`                                        |                                                          | The key for `ask` mode `api-key`                                                                 |
+| Variable                                                   | Default                                                  | Purpose                                                                                                               |
+| ---------------------------------------------------------- | -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `WEB_AGENT_DAEMON_DATA_DIR` / `WEB_AGENT_DATA_DIR`         | the data dir above                                       | Data dir                                                                                                              |
+| `WEB_AGENT_DAEMON_PORT`                                    | `29741`                                                  | Daemon port on `127.0.0.1`                                                                                            |
+| `WEB_AGENT_CHROME_USER_DATA_DIR`                           | `<data dir>/profile`                                     | Profile of your browser, the one `import-profile` fills; the agents' browser is always on `<data dir>/agents-profile` |
+| `WEB_AGENT_SCREENS_SOCKET`                                 | `$XDG_RUNTIME_DIR/pounce/screens.sock`                   | Path of the screens socket, below `$XDG_RUNTIME_DIR`; a second daemon needs one of its own                            |
+| `WEB_AGENT_OUTPUT_DIR`                                     | `<data dir>/output`                                      | Bulky results: snapshots, collected pages, screenshots, network exports, recordings                                   |
+| `WEB_AGENT_SITES_DIR`                                      | `<data dir>/sites`                                       | Per-site notes kept by `site`                                                                                         |
+| `WEB_AGENT_LOG_DIR`                                        | `<data dir>/logs`                                        | Daemon log                                                                                                            |
+| `WEB_AGENT_LOG_LEVEL`                                      | `info`                                                   | `debug`, `info`, `warn` or `error`; `debug` adds the start of every tool result                                       |
+| `WEB_AGENT_ENGINE`                                         | `patchright`                                             | `patchright` or `playwright`                                                                                          |
+| `WEB_AGENT_CHROME_CHANNEL` / `WEB_AGENT_CHROME_EXECUTABLE` | `chrome`                                                 | Which browser to launch                                                                                               |
+| `WEB_AGENT_HEADLESS`                                       | headed when `DISPLAY` or `WAYLAND_DISPLAY` is set        | `true`/`1` or `false`/`0`, for both browsers. Headed, the agents' browser has a virtual display of its own (`Xvfb`)   |
+| `WEB_AGENT_CHROME_SANDBOX`                                 | `true`                                                   | `false` for containers without unprivileged user namespaces                                                           |
+| `WEB_AGENT_CHROME_POLICY_DIRS`                             | `/etc/opt/chrome/policies/*`, `/etc/chromium/policies/*` | Colon-separated folders searched for the policy behind `ERR_BLOCKED_BY_ADMINISTRATOR`                                 |
+| `WEB_AGENT_PASSWORD_STORE`                                 | `gnome-libsecret`                                        | Chrome password store, so copied cookies and passwords decrypt                                                        |
+| `WEB_AGENT_DEFAULT_LOCALE`                                 | Chrome's own                                             | Browser locale for every tab, such as `en-US`                                                                         |
+| `WEB_AGENT_DEFAULT_TIMEZONE_ID`                            | the system's                                             | Time zone for every tab, such as `Europe/Berlin`                                                                      |
+| `WEB_AGENT_DEFAULT_LAUNCH_ARGS`                            |                                                          | Extra Chrome flags, each starting with `--`                                                                           |
+| `WEB_AGENT_SECRETS`                                        | `gopass`                                                 | `gopass` or `none`; the store `fill` reads `secret` from                                                              |
+| `WEB_AGENT_AUTO_CONSENT`                                   | `accept`                                                 | Cookie banners on agent tabs: `accept`, `reject` or `off`                                                             |
+| `WEB_AGENT_CONSOLE_HOOK`                                   | `local`                                                  | Where patchright captures the page's own console calls: `local` dev hosts, `all` sites, or `off`                      |
+| `WEB_AGENT_ASK_ADAPTER`                                    |                                                          | Absolute path of an adapter module; overrides the `ask` setting, `off` included                                       |
+| `ANTHROPIC_API_KEY`                                        |                                                          | The key for `ask` mode `api-key`                                                                                      |
 
 ## Service
 
@@ -103,28 +105,32 @@ journalctl --user -u pounce.service -n 100   # errors also go to stderr
 Without systemd, `pounce daemon start` starts the daemon in the background; `pounce mcp` also starts it on demand.
 
 The daemon serves MCP at `http://127.0.0.1:<port>/mcp` and accepts only requests whose `Host` and `Origin` point at
-that loopback address. `POST /open` with `{"url": "…"}` launches Chrome when it is not running and opens the page in
-a tab left to you; when Chrome already runs it opens nothing and answers `{"launched":false,"running":true}`.
-`pounce open` uses it and then hands the URL to the running Chrome.
+that loopback address. It serves the [screens socket](screens-socket.md) too when `XDG_RUNTIME_DIR` is set, which systemd
+does for a user service.
+
+`POST /open` with `{"url": "…"}` opens the page in your browser in front of you, starting it when it does not run, and
+answers with the `url` it reached, and with `error` when the page did not load. Without a `url` it opens a new tab page. The
+tab is yours: no tool lists or reaches it. `pounce open` and the desktop entry use it, one URL after the other.
 
 ## Sessions
 
 Clients connect with MCP protocol version 2025-11-25: `initialize` answers with an `Mcp-Session-Id`, and every tab
 belongs to the session that opened it.
 
-| What happens                  | What becomes of the session, its tabs and its scripts                                                                             |
-| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| the tool `close_session_tabs` | its tabs are closed, also one that asks before leaving, and its scripts on them are stopped; the session stays                    |
-| `DELETE /mcp`                 | the same, and the session is over when the answer comes; a tab a call or a script of it opens later is closed when that work ends |
-| the connection breaks         | nothing; the client goes on with the same session id                                                                              |
-| 12 hours without a request    | the session is dropped; its tabs are `orphaned`, free for any session, and closed after 30 idle minutes                           |
+| What happens                  | What becomes of the session, its tabs and its scripts                                                                                                                   |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| the tool `close_session_tabs` | its tabs are closed, also one that asks before leaving, and its scripts on them are stopped; the session stays                                                          |
+| `DELETE /mcp`                 | the same, and the session is over when the answer comes; a tab a call or a script of it opens later is closed when that work ends                                       |
+| the connection breaks         | nothing; the client goes on with the same session id                                                                                                                    |
+| 12 hours without a request    | the session is dropped and its tabs are closed; a daemon without the screens socket leaves them `orphaned`, free for any session, and closes them after 30 idle minutes |
 
 Every request counts, a `ping` too. A script that runs on no tab of the session goes on after `DELETE` and is listed as
 orphaned. Tabs of other sessions, tabs you opened and those that belong to nobody are never closed with a session.
 
 `close_session_tabs` takes no arguments and answers one line per closed tab with title and address, or nothing when none
-was open. It has `com.cemalturkcan.turp/ends-session: true` in its `_meta`, by which a client that manages several jobs
-finds the tool that ends the work of a session.
+was open. A tab the user keeps, holds or marked secret stays open. It has `com.cemalturkcan.turp/ends-session: true` in its
+`_meta`, by which a client that manages several jobs finds the tool that ends the work of a session.
+`com.cemalturkcan.turp/screens` beside it is the path of the screens socket, when the daemon serves one.
 
 ## Logs
 

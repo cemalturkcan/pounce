@@ -357,8 +357,11 @@ export class AgentDisplay {
   private readonly stream: AsyncIterator<Buffer>;
   private pending: Buffer = Buffer.alloc(0);
   private root = 0;
+  private width = 0;
+  private height = 0;
   private xtest = 0;
   private readonly keys = new Map<number, { code: number; shift: boolean }>();
+  private answered: Promise<unknown> = Promise.resolve();
 
   private constructor(display: string) {
     this.socket = connect("/tmp/.X11-unix/X" + display.slice(1));
@@ -377,8 +380,9 @@ export class AgentDisplay {
   }
 
   close() {
-    this.socket.end();
-    this.socket.destroySoon();
+    void this.ask(request(43, 4))
+      .catch(() => undefined)
+      .then(() => this.socket.destroy());
   }
 
   private async read(
@@ -405,18 +409,21 @@ export class AgentDisplay {
     const prefix = await this.read(8);
     if (prefix[0] !== X_REPLY) throw new Error("The agents' display refused the connection.");
     const info = await this.read(4 * prefix.readUInt16LE(6));
-    this.root = info.readUInt32LE(32 + padded(info.readUInt16LE(16)) + 8 * info.readUInt8(21));
+    const screen = 32 + padded(info.readUInt16LE(16)) + 8 * info.readUInt8(21);
+    this.root = info.readUInt32LE(screen);
+    this.width = info.readUInt16LE(screen + 20);
+    this.height = info.readUInt16LE(screen + 22);
     const query = request(98, 16);
     query.writeUInt16LE(5, 4);
     query.write("XTEST", 8);
-    this.xtest = (await this.reply(query)).readUInt8(9);
+    this.xtest = (await this.ask(query)).readUInt8(9);
     if (!this.xtest) throw new Error("No input on the agents' display.");
     const first = info.readUInt8(26);
     const last = info.readUInt8(27);
     const mapping = request(101, 8);
     mapping[4] = first;
     mapping[5] = last - first + 1;
-    const keys = await this.reply(mapping);
+    const keys = await this.ask(mapping);
     for (let code = first; code <= last; code++) {
       const offset = 32 + 4 * keys.readUInt8(1) * (code - first);
       for (const shift of [false, true]) {
@@ -424,6 +431,12 @@ export class AgentDisplay {
         if (symbol && !this.keys.has(symbol)) this.keys.set(symbol, { code, shift });
       }
     }
+  }
+
+  private ask(data: Buffer) {
+    const answer = this.answered.then(() => this.reply(data));
+    this.answered = answer.catch(() => undefined);
+    return answer;
   }
 
   private async reply(data?: Buffer): Promise<Buffer<ArrayBuffer>> {
@@ -436,17 +449,30 @@ export class AgentDisplay {
   }
 
   async focused() {
-    const id = (await this.reply(request(43, 4))).readUInt32LE(8);
+    const id = (await this.ask(request(43, 4))).readUInt32LE(8);
     if (id <= 1) throw new Error("No focused window.");
     const query = request(14, 8);
     query.writeUInt32LE(id, 4);
-    const bounds = await this.reply(query);
+    const bounds = await this.ask(query);
     return {
       id,
       x: bounds.readInt16LE(12),
       y: bounds.readInt16LE(14),
       width: bounds.readUInt16LE(16),
       height: bounds.readUInt16LE(18),
+    };
+  }
+
+  inside({ x, y, width, height }: { x: number; y: number; width: number; height: number }) {
+    return x >= 0 && y >= 0 && x + width <= this.width && y + height <= this.height;
+  }
+
+  corner({ width, height }: { width: number; height: number }) {
+    return {
+      left: 0,
+      top: 0,
+      width: Math.min(width, this.width),
+      height: Math.min(height, this.height),
     };
   }
 
@@ -458,7 +484,7 @@ export class AgentDisplay {
     image.writeUInt16LE(width, 12);
     image.writeUInt16LE(height, 14);
     image.writeUInt32LE(0xffffffff, 16);
-    const data = (await this.reply(image)).subarray(32);
+    const data = (await this.ask(image)).subarray(32);
     if (data.length !== width * height * 4) throw new Error("Unexpected window image.");
     for (let i = 0; i < data.length; i += 4) {
       const blue = data.readUInt8(i);

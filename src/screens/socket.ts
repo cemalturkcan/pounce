@@ -247,7 +247,9 @@ async function reclaim(file: string) {
   const probe = createConnection(file);
   try {
     await once(probe, "connect");
-    throw new Error("The screens socket is already in use.");
+    throw new Error(
+      `Another pounce serves the screens socket ${file}. Give this one its own with WEB_AGENT_SCREENS_SOCKET.`,
+    );
   } catch (cause) {
     if (!(cause instanceof Error && "code" in cause && cause.code === "ECONNREFUSED")) throw cause;
     if (lstatSync(file).ino !== info.ino) throw new Error("The screens socket changed.", { cause });
@@ -261,9 +263,9 @@ export async function startScreens(
   manager: BrowserManager,
   hasSession: (session: string) => boolean,
 ) {
-  const { XDG_RUNTIME_DIR: runtime, WEB_AGENT_SCREENS_SOCKET: override } = process.env;
+  const { XDG_RUNTIME_DIR: runtime } = process.env;
   if (!runtime || !path.isAbsolute(runtime)) return;
-  const file = preparePath(runtime, override);
+  const file = preparePath(runtime, manager.config.screensSocket);
   await reclaim(file);
   const listeners = new Set<Send>();
   const sockets = new Set<Socket>();

@@ -5,6 +5,7 @@ import { AgentDisplay, nextFrame } from "../browser/foreground.ts";
 import { agentDisplays } from "../browser/launch.ts";
 import type { BrowserManager } from "../browser/manager.ts";
 import { type Tab, UNCLAIMED_OWNER } from "../browser/tab.ts";
+import { repeatUntil } from "../shared/async.ts";
 import { decodePng, encodePng } from "../visual/png.ts";
 import { extensionWorker, soundExtension } from "./extension/index.ts";
 import { heldTab, trackPress } from "./holder.ts";
@@ -399,7 +400,17 @@ class JobWindow {
     )
       return;
     const bounds = await x.focused();
-    return bounds;
+    if (x.inside(bounds)) return bounds;
+    const session = await this.tab.session;
+    const { windowId } = await session.send("Browser.getWindowForTarget");
+    await session.send("Browser.setWindowBounds", { windowId, bounds: x.corner(bounds) });
+    return repeatUntil(
+      async () => {
+        const moved = await x.focused();
+        return x.inside(moved) ? moved : undefined;
+      },
+      { delayMs: () => 20, giveUp: (made) => made >= 50 },
+    );
   }
   private async otherTabs(worker: Worker, width: number) {
     const tabs = this.family().filter(
