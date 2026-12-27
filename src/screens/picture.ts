@@ -1,3 +1,5 @@
+import { watchWindow } from "./window.ts";
+import type { BrowserManager } from "../browser/manager.ts";
 import type { ScreencastFrame } from "../browser/recording.ts";
 import type { CDPSession } from "playwright-core";
 import { imageSize, JPEG_QUALITY } from "../ask/model-images.ts";
@@ -25,11 +27,15 @@ type View = {
   document?: string;
 };
 const connections = new WeakMap<AbortSignal, Map<number, View>>();
-const sources = new WeakMap<Tab, Source>();
+const sources = { page: new WeakMap<Tab, Source>(), window: new WeakMap<Tab, Source>() };
 
-export function showing(signal: AbortSignal, tab: Tab) {
+export function showing(signal: AbortSignal, tab: Tab, surface: Watch["surface"]) {
   return Array.from(connections.get(signal)?.values() ?? []).some(
-    (view) => view.source.tab === tab && view.document && view.document === tab.screen?.document,
+    (view) =>
+      view.watch.surface === surface &&
+      view.source.tab === tab &&
+      view.document &&
+      view.document === tab.screen?.document,
   );
 }
 
@@ -69,8 +75,29 @@ class Source {
   private catchUp?: NodeJS.Timeout;
   private starting = false;
 
-  constructor(tab: Tab) {
+  private readonly surface: Watch["surface"];
+  private readonly window?: ReturnType<typeof watchWindow>;
+  constructor(manager: BrowserManager, tab: Tab, surface: Watch["surface"]) {
     this.tab = tab;
+    this.surface = surface;
+    if (surface === "window")
+      this.window = watchWindow(
+        manager,
+        tab,
+        (bytes, document) => {
+          this.latest = { bytes, document, at: Date.now(), format: "png" };
+          this.schedule();
+        },
+        (cause) => this.silent(cause),
+        () => {
+          sources.window.delete(tab);
+          this.latest = undefined;
+          for (const view of this.views) {
+            view.document = undefined;
+            view.current = undefined;
+          }
+        },
+      );
     tab.page.once("close", this.close);
   }
 
@@ -88,6 +115,7 @@ class Source {
   }
 
   private configure() {
+    if (this.window) return;
     const { session } = this;
     if (!this.views.size) return;
     if (!session) {
@@ -192,7 +220,8 @@ class Source {
     if (this.views.size) return this.configure();
     clearTimeout(this.timer);
     clearTimeout(this.catchUp);
-    sources.delete(this.tab);
+    this.window?.stop();
+    if (sources[this.surface].get(this.tab) === this) sources[this.surface].delete(this.tab);
     this.tab.page.off("close", this.close);
     this.session?.off("Page.screencastFrame", this.received);
     void this.session?.detach().catch(() => undefined);
@@ -312,11 +341,6 @@ function watch({ manager, send, signal }: ScreenContext, request: Watch) {
   const tab = manager.peekTab(request.tab);
   if (!tab?.screen || tab.id !== request.tab || tab.closingByTool)
     throw new ScreenError("unknown_tab", "This tab is not open.");
-  if (request.surface === "window")
-    throw new ScreenError(
-      tab.browser === "owner" ? "refused" : "not_there_yet",
-      "The window is not available.",
-    );
   const views = connections.get(signal) ?? new Map<number, View>();
   if (!connections.has(signal)) {
     connections.set(signal, views);
@@ -329,8 +353,9 @@ function watch({ manager, send, signal }: ScreenContext, request: Watch) {
     );
   }
   views.get(request.view)?.remove();
-  const source = sources.get(tab) ?? new Source(tab);
-  sources.set(tab, source);
+  const group = sources[request.surface];
+  const source = group.get(tab) ?? new Source(manager, tab, request.surface);
+  group.set(tab, source);
   const view: View = {
     source,
     send,

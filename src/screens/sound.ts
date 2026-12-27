@@ -1,5 +1,5 @@
-import { ownTabSound, soundExtension } from "./extension/index.ts";
-import type { BrowserContext, CDPSession, Frame, Worker } from "playwright-core";
+import { extensionWorker, ownTabSound, soundExtension } from "./extension/index.ts";
+import type { BrowserContext, CDPSession, Frame } from "playwright-core";
 import { z } from "zod";
 import type { Tab } from "../browser/tab.ts";
 import { parseJson, parseJsonOrThrow } from "../shared/decode.ts";
@@ -28,15 +28,8 @@ async function attach(
   session: CDPSession,
   extension: ReturnType<typeof soundExtension>,
 ) {
-  const { url, path } = extension;
-  const soundWorker = (worker: Worker) => worker.url() === url + "worker.js";
-  if (!context.serviceWorkers().some(soundWorker)) {
-    const { id } = await session.send("Extensions.loadUnpacked", { path });
-    if (id !== extension.id) throw new Error("Unexpected tab sound extension.");
-  }
-  const worker =
-    context.serviceWorkers().find(soundWorker) ??
-    (await context.waitForEvent("serviceworker", soundWorker));
+  const { url } = extension;
+  const worker = await extensionWorker(context, session, extension);
   await worker.evaluate("openCapture()");
   const { targetInfos } = await session.send("Target.getTargets");
   const target = targetInfos.find(

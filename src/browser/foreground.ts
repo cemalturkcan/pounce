@@ -315,3 +315,187 @@ export async function hyprlandWindow(signature: string) {
     },
   };
 }
+
+function request(opcode: number, size: number, detail = 0) {
+  const data = Buffer.alloc(size);
+  data[0] = opcode;
+  data[1] = detail;
+  data.writeUInt16LE(size / 4, 2);
+  return data;
+}
+
+const KEY_DOWN = 2;
+const KEY_UP = 3;
+const BUTTON_DOWN = 4;
+const BUTTON_UP = 5;
+const MOTION = 6;
+const keySymbols = new Map(
+  Object.entries({
+    Backspace: 0xff08,
+    Tab: 0xff09,
+    Enter: 0xff0d,
+    Escape: 0xff1b,
+    Home: 0xff50,
+    ArrowLeft: 0xff51,
+    ArrowUp: 0xff52,
+    ArrowRight: 0xff53,
+    ArrowDown: 0xff54,
+    PageUp: 0xff55,
+    PageDown: 0xff56,
+    End: 0xff57,
+    Insert: 0xff63,
+    Delete: 0xffff,
+    Shift: 0xffe1,
+    Control: 0xffe3,
+    Alt: 0xffe9,
+    Meta: 0xffeb,
+  }),
+);
+
+export class AgentDisplay {
+  private readonly socket: Socket;
+  private readonly stream: AsyncIterator<Buffer>;
+  private pending: Buffer = Buffer.alloc(0);
+  private root = 0;
+  private xtest = 0;
+  private readonly keys = new Map<number, { code: number; shift: boolean }>();
+
+  private constructor(display: string) {
+    this.socket = connect("/tmp/.X11-unix/X" + display.slice(1));
+    this.stream = this.socket[Symbol.asyncIterator]();
+  }
+
+  static async open(display: string) {
+    const client = new AgentDisplay(display);
+    try {
+      await client.start();
+      return client;
+    } catch (cause) {
+      client.close();
+      throw cause;
+    }
+  }
+
+  close() {
+    this.socket.end();
+    this.socket.destroySoon();
+  }
+
+  private async read(
+    count: number,
+    bytes = Buffer.allocUnsafe(count),
+    offset = 0,
+  ): Promise<Buffer<ArrayBuffer>> {
+    if (!this.pending.length) {
+      const next = await this.stream.next();
+      if (next.done) throw new Error("The agents' display closed.");
+      this.pending = next.value;
+    }
+    const copied = this.pending.copy(bytes, offset);
+    this.pending = this.pending.subarray(copied);
+    return offset + copied === count ? bytes : this.read(count, bytes, offset + copied);
+  }
+
+  private async start() {
+    await once(this.socket, "connect");
+    const setup = Buffer.alloc(12);
+    setup[0] = 0x6c;
+    setup.writeUInt16LE(11, 2);
+    this.socket.write(setup);
+    const prefix = await this.read(8);
+    if (prefix[0] !== X_REPLY) throw new Error("The agents' display refused the connection.");
+    const info = await this.read(4 * prefix.readUInt16LE(6));
+    this.root = info.readUInt32LE(32 + padded(info.readUInt16LE(16)) + 8 * info.readUInt8(21));
+    const query = request(98, 16);
+    query.writeUInt16LE(5, 4);
+    query.write("XTEST", 8);
+    this.xtest = (await this.reply(query)).readUInt8(9);
+    if (!this.xtest) throw new Error("No input on the agents' display.");
+    const first = info.readUInt8(26);
+    const last = info.readUInt8(27);
+    const mapping = request(101, 8);
+    mapping[4] = first;
+    mapping[5] = last - first + 1;
+    const keys = await this.reply(mapping);
+    for (let code = first; code <= last; code++) {
+      const offset = 32 + 4 * keys.readUInt8(1) * (code - first);
+      for (const shift of [false, true]) {
+        const symbol = keys.readUInt32LE(offset + (shift ? 4 : 0));
+        if (symbol && !this.keys.has(symbol)) this.keys.set(symbol, { code, shift });
+      }
+    }
+  }
+
+  private async reply(data?: Buffer): Promise<Buffer<ArrayBuffer>> {
+    if (data) this.socket.write(data);
+    const header = await this.read(32);
+    if (header[0] === 0) throw new Error("The display rejected a request.");
+    if (header[0] !== X_REPLY) return this.reply();
+    const size = header.readUInt32LE(4) * 4;
+    return size ? Buffer.concat([header, await this.read(size)]) : header;
+  }
+
+  async focused() {
+    const id = (await this.reply(request(43, 4))).readUInt32LE(8);
+    if (id <= 1) throw new Error("No focused window.");
+    const query = request(14, 8);
+    query.writeUInt32LE(id, 4);
+    const bounds = await this.reply(query);
+    return {
+      id,
+      x: bounds.readInt16LE(12),
+      y: bounds.readInt16LE(14),
+      width: bounds.readUInt16LE(16),
+      height: bounds.readUInt16LE(18),
+    };
+  }
+
+  async pixels({ x, y, width, height }: { x: number; y: number; width: number; height: number }) {
+    const image = request(73, 20, 2);
+    image.writeUInt32LE(this.root, 4);
+    image.writeInt16LE(x, 8);
+    image.writeInt16LE(y, 10);
+    image.writeUInt16LE(width, 12);
+    image.writeUInt16LE(height, 14);
+    image.writeUInt32LE(0xffffffff, 16);
+    const data = (await this.reply(image)).subarray(32);
+    if (data.length !== width * height * 4) throw new Error("Unexpected window image.");
+    for (let i = 0; i < data.length; i += 4) {
+      const blue = data.readUInt8(i);
+      data[i] = data.readUInt8(i + 2);
+      data[i + 2] = blue;
+      data[i + 3] = 255;
+    }
+    return data;
+  }
+
+  private event(type: number, detail: number) {
+    const event = request(this.xtest, 36, 2);
+    event[4] = type;
+    event[5] = detail;
+    return event;
+  }
+
+  move(x: number, y: number) {
+    const event = this.event(MOTION, 0);
+    event.writeUInt32LE(this.root, 12);
+    event.writeInt16LE(x, 24);
+    event.writeInt16LE(y, 26);
+    this.socket.write(event);
+  }
+
+  button(button: number, down: boolean) {
+    this.socket.write(this.event(down ? BUTTON_DOWN : BUTTON_UP, button));
+  }
+
+  key(key: string, down: boolean) {
+    const sym =
+      keySymbols.get(key) ??
+      (/^F\d+$/.test(key) ? 0xffbd + Number(key.slice(1)) : key.codePointAt(0));
+    const mapped = sym && this.keys.get(sym);
+    if (!mapped) throw new Error("No such key on the display.");
+    if (down && mapped.shift) this.key("Shift", true);
+    this.socket.write(this.event(down ? KEY_DOWN : KEY_UP, mapped.code));
+    if (!down && mapped.shift) this.key("Shift", false);
+  }
+}

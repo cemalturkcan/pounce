@@ -3,6 +3,7 @@ import { emulatedViewport, emulatesTouch } from "../browser/emulate.ts";
 import type { ScreenTab, Tab } from "../browser/tab.ts";
 import { raceDialog } from "../browser/dialogs.ts";
 import { heldTab, trackPress } from "./holder.ts";
+import { windowInput } from "./window.ts";
 import { showing } from "./picture.ts";
 import { ScreenError, type Answer, type RequestOf, type ScreenContext } from "./request.ts";
 
@@ -223,7 +224,8 @@ export async function input(
   return { message: { id, kind: "done", to: request.kind } };
 }
 
-async function act({ signal }: ScreenContext, tab: Tab, request: RequestOf<"input" | "go">) {
+async function act(context: ScreenContext, tab: Tab, request: RequestOf<"input" | "go">) {
+  const { signal } = context;
   const session = await tab.session;
   if (request.kind === "go") {
     if (request.to === "back") await tab.page.goBack({ waitUntil: "commit" });
@@ -234,18 +236,21 @@ async function act({ signal }: ScreenContext, tab: Tab, request: RequestOf<"inpu
       !holder ||
       request.document !== document ||
       request.number <= (numbers.get(holder) ?? 0) ||
-      !showing(signal, tab)
+      !showing(signal, tab, request.surface)
     )
       throw new ScreenError("stale", "This input is no longer current.");
-    if (request.surface !== "page")
-      throw new ScreenError("refused", "The window is not available.");
     numbers.set(holder, request.number);
-    const { action } = request;
-    if (action.type === "text") await session.send("Input.insertText", { text: action.text });
-    else {
-      const mask = action.modifiers.reduce((value, name) => value | modifiers[name], 0);
-      if (action.type === "key") await keyEvent(session, tab, signal, action, mask);
-      else await pointer(session, tab, signal, action, mask);
-    }
+    const pageInput = (action: Action) => onPage(session, tab, signal, action);
+    if (request.surface === "window") return windowInput(context, tab, request, pageInput);
+    return pageInput(request.action);
+  }
+}
+
+async function onPage(session: CDPSession, tab: Tab, signal: AbortSignal, action: Action) {
+  if (action.type === "text") await session.send("Input.insertText", { text: action.text });
+  else {
+    const mask = action.modifiers.reduce((value, name) => value | modifiers[name], 0);
+    if (action.type === "key") await keyEvent(session, tab, signal, action, mask);
+    else await pointer(session, tab, signal, action, mask);
   }
 }

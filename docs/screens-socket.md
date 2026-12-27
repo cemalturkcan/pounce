@@ -159,6 +159,12 @@ A tab:
 - `surface` is `page`, or `window` for the whole window of the job, only in the agents' browser. While a view shows the
   window, pounce keeps its tab in front there and says with `front` when the owner goes to another one. The view still
   names the first tab then, and its pictures stop until Turp watches the other one.
+- **Filled:** A session is the job boundary. Only a headed agents' browser on its own virtual display can show a
+  window. Tabs that share cookies go together in one native window. Chrome keeps different cookie stores in
+  separate native windows; the job view also offers its other tabs without moving them between stores. A change
+  of tab ends input on the old view immediately. Turp follows `front` with a new watch, and handles giving back and
+  taking separately. Closing a tab sends `closed` before `front` and never takes the next tab. No `front` follows the
+  last close. Native new tabs opened by the owner start held like `open`.
 - With `width` `null` the picture is unscaled and comes with every change. With a number it has this width and comes when
   something changed, at most once a second.
 - `format` is `png`, `jpeg` or `h264`. A view in `png` gets `jpeg` while PNG cannot keep up. Each picture names what it is.

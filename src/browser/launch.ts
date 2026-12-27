@@ -9,7 +9,7 @@ import { repeatUntil } from "../shared/async.ts";
 import type { BrowserLife } from "./browsers.ts";
 import { arrivingDownloads } from "./downloads.ts";
 import { clearStaleProfileLock } from "./profile-lock.ts";
-import type { BrowserContext, BrowserType } from "playwright-core";
+import type { Browser, BrowserContext, BrowserType } from "playwright-core";
 import { LEGACY_SERVICE, SERVICE_NAME } from "../cli/daemon-control.ts";
 import type { Runner } from "../cli/process.ts";
 import type { Config } from "../config/config.ts";
@@ -209,6 +209,8 @@ async function displayFor(
   return screen;
 }
 
+export const agentDisplays = new WeakMap<Browser, string>();
+
 export async function launchBrowser(
   { config, name, otherProfileDir }: BrowserLife,
   acting: () => boolean,
@@ -235,6 +237,9 @@ export async function launchBrowser(
       env,
     });
     if (screen) context.once("close", screen.stop);
+    const browser = context.browser();
+    if (browser && name === "agents" && screen && env.DISPLAY)
+      agentDisplays.set(browser, env.DISPLAY);
     return context;
   } catch (cause) {
     await screen?.stop();

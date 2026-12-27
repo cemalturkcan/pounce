@@ -1,3 +1,4 @@
+import { agentFront } from "../screens/window.ts";
 import { closedToAgents, hiddenTab, noteTrace, SECRET_TAB } from "../screens/closed-tabs.ts";
 import { AgentWork, INTERRUPTED, OWNER_HAS_TAB, trackPress } from "../screens/holder.ts";
 import type { BrowserContext, Locator, Page } from "playwright-core";
@@ -387,6 +388,8 @@ export async function runScript(
               return callMember(object, method, args);
             };
         }
+        if (ownerTab?.browser === "agents" && method === "bringToFront")
+          return () => agentFront(ownerTab);
         if (ownerTab?.browser === "owner") {
           if (["setContent", "bringToFront", "route", "routeFromHAR"].includes(method))
             return () => {

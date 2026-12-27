@@ -1,3 +1,4 @@
+import { windowOpened, windowClosed, ownerClosing } from "./window.ts";
 import { closePopups, rootGone, seal } from "./closed-tabs.ts";
 import { z } from "zod";
 import { parseJson } from "../shared/decode.ts";
@@ -164,13 +165,21 @@ export class ScreenTabs {
     if (isDeepStrictEqual(previous, state)) return;
     this.current.set(tab.id, state);
     this.broadcast({ kind: previous ? "changed" : "opened", tab: state });
+    if (!previous) windowOpened(tab);
     if (previous && previous.document !== state.document)
       this.asks.endWhere(tab, ({ message }) => message.document !== state.document);
   }
 
   closed(tab: Tab, reason: CloseReason) {
     this.asks.endWhere(tab, () => true);
-    if (this.current.delete(tab.id)) this.broadcast({ kind: "closed", tab: tab.id, reason });
+    if (this.current.delete(tab.id)) {
+      this.broadcast({
+        kind: "closed",
+        tab: tab.id,
+        reason: reason === "page" && ownerClosing(tab) ? "owner" : reason,
+      });
+      windowClosed(tab);
+    }
   }
 }
 

@@ -1,3 +1,4 @@
+import { hasOtherWindow, nativeTab } from "../screens/window.ts";
 import {
   checkingOpener,
   closedToAgents,
@@ -434,6 +435,10 @@ export class BrowserManager {
           if (!tab.targetId) return;
           parent = this.pendingOpeners.get(tab.targetId);
         }
+        if (!parent && this.screens && life.name === "agents") {
+          await identifying;
+          await nativeTab(this, tab);
+        }
         checkingOpener(tab, false);
         const first = tab.documents[0];
         if (first && !first.url && !parent?.screen?.secret) first.url = page.url();
@@ -702,6 +707,9 @@ export class BrowserManager {
       const session = await this.browserCDPSession(browser);
       const { targetId } = await session.send("Target.createTarget", {
         browserContextId: this.cookies.idOf(context),
+        newWindow:
+          (name === "agents" && context === life.context && hasOtherWindow(browser, owner)) ||
+          undefined,
         url: marker,
         background: true,
         focus: false,
