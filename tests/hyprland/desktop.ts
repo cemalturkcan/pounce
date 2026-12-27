@@ -3,6 +3,8 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import { z } from "zod";
 import { BrowserManager } from "../../src/browser/manager.ts";
 import { loadConfig } from "../../src/config/config.ts";
+import { startScreens } from "../../src/screens/socket.ts";
+import { connectSocket } from "../../e2e/screens-peer.ts";
 import { repeatUntil } from "../../src/shared/async.ts";
 import { parseJsonOrThrow } from "../../src/shared/decode.ts";
 
@@ -116,8 +118,6 @@ async function checkWindows(signature: string) {
       }
       await manager.closeTab(tab.id);
       focused();
-      await manager.shutdown();
-      focused();
       assert(
         !events
           .split("\n")
@@ -127,6 +127,25 @@ async function checkWindows(signature: string) {
           ),
         events,
       );
+      const stopScreens = await startScreens(manager, () => false);
+      assert(manager.screens);
+      const peer = await connectSocket(manager.screens.path);
+      try {
+        peer.send({ kind: "owner_open", address: account, id: 1 });
+        assert.equal((await peer.done(1)).kind, "done");
+        await waitFor(() => (active()?.startsWith("pounce-") ? true : undefined));
+        assert(
+          clients().some(
+            (item) =>
+              item.class.startsWith("pounce-") && !item.workspace.name.startsWith("special:"),
+          ),
+        );
+      } finally {
+        peer.socket.destroy();
+        stopScreens?.();
+      }
+      await manager.shutdown();
+      focused();
     } finally {
       updates.end();
     }

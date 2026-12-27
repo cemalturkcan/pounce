@@ -393,6 +393,17 @@ agent.
 said; `title` and `address` are those of now then, or the last known ones. Turp closes several one after the other, so what
 was not sent yet is not closed when the owner says stop. Without a running browser all but `owner_open` are `browser_ended`.
 
+- **Filled:** Personal tabs use the browser's native order, not the order of discovery. Pounce calls Chrome's tab and
+  window controls from a hidden, non-interactive Chrome resource, without an extension in the owner's browser.
+  The agents' own window is never a destination. A new personal tab goes in the last used personal window or,
+  if there is none, in a new one. On Hyprland only an explicit personal open or front brings the named window
+  out of the silent workspace; the agents’ window stays there. The private ids last for the life of the native tabs and are not recycled.
+- **Filled:** Pounce stops page input and pauses the renderers for the final check. A missing frame, an incomplete
+  inspection within the normal action deadline or a page whose state cannot be confirmed means `unknown`. A pending
+  request carrying an upload, a download or an unsent file means `transfer`. Edited fields, editors and leave prompts
+  mean `typed`. A tab playing sound or capturing media, or the front tab of a window looked at within a minute,
+  stays `in_use`. A tab kept open resumes; closing uses the inspected target, never a lookup by address or position.
+
 ## When the connection ends
 
 | Ends with it                                                                                     | Stays                                                 |

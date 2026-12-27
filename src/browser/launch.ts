@@ -209,6 +209,7 @@ async function displayFor(
   return screen;
 }
 
+export const ownerDisplays = new WeakMap<Browser, { signature: string; name: string }>();
 export const agentDisplays = new WeakMap<Browser, string>();
 
 export async function launchBrowser(
@@ -238,6 +239,8 @@ export async function launchBrowser(
     });
     if (screen) context.once("close", screen.stop);
     const browser = context.browser();
+    if (browser && screen && "name" in screen && env.HYPRLAND_INSTANCE_SIGNATURE)
+      ownerDisplays.set(browser, { signature: env.HYPRLAND_INSTANCE_SIGNATURE, name: screen.name });
     if (browser && name === "agents" && screen && env.DISPLAY)
       agentDisplays.set(browser, env.DISPLAY);
     return context;

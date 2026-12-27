@@ -1,3 +1,4 @@
+import { watchPersonalTabs, openAccountTab } from "../screens/owner-tabs.ts";
 import { hasOtherWindow, nativeTab } from "../screens/window.ts";
 import {
   checkingOpener,
@@ -202,6 +203,12 @@ export class BrowserManager {
     return this.liveBrowser()?.context?.browser()?.version();
   }
 
+  async ensurePersonalContext() {
+    const life = this.lives.owner;
+    life.starting ??= this.launchLogged(life);
+    return life.starting;
+  }
+
   async ensureContext(name: BrowserName = this.active.getStore()?.name ?? "agents") {
     const life = this.lives[name];
     life.checkWindow();
@@ -279,17 +286,17 @@ export class BrowserManager {
       await guardDocuments(await this.browserCDPSession(browser), (id) =>
         this.listTabs().some((tab) => tab.targetId === id),
       );
-      const { keeper, windowId } = await ownerWindow(
-        context,
-        await this.browserCDPSession(browser),
-      );
-      life.windowId = windowId;
-      keeper.on("close", () => {
+      const account = life.windowClosed
+        ? undefined
+        : await ownerWindow(context, await this.browserCDPSession(browser));
+      life.windowId = account?.windowId;
+      account?.keeper.on("close", () => {
         life.windowClosed = true;
       });
       context.on("page", (page) => {
         if (this.openingBehind.has(page.url())) this.adopt(page, life);
       });
+      watchPersonalTabs(context, this, account);
       watchDialogs(context, (page) => this.byPage.get(page));
     } else if (browser) {
       await guardSharedCookies(await this.browserCDPSession(browser), (targetId) =>
@@ -705,15 +712,20 @@ export class BrowserManager {
     const adopted = new Promise<Tab>((resolve) => this.openingBehind.set(marker, resolve));
     try {
       const session = await this.browserCDPSession(browser);
-      const { targetId } = await session.send("Target.createTarget", {
-        browserContextId: this.cookies.idOf(context),
-        newWindow:
-          (name === "agents" && context === life.context && hasOtherWindow(browser, owner)) ||
-          undefined,
-        url: marker,
-        background: true,
-        focus: false,
-      });
+      const openedInAccountWindow =
+        name === "owner" &&
+        life.windowId !== undefined &&
+        (await openAccountTab(context, life.windowId, marker));
+      if (!openedInAccountWindow)
+        await session.send("Target.createTarget", {
+          browserContextId: this.cookies.idOf(context),
+          newWindow:
+            (name === "agents" && context === life.context && hasOtherWindow(browser, owner)) ||
+            undefined,
+          url: marker,
+          background: true,
+          focus: false,
+        });
       const tab = await withDeadline(adopted, ACTION_TIMEOUT_MS);
       if (tab === TIMED_OUT)
         throw new ToolError(
@@ -723,10 +735,14 @@ export class BrowserManager {
       if (name === "owner") {
         try {
           life.checkWindow();
-          const { windowId } = await session.send("Browser.getWindowForTarget", { targetId });
+          const openedId = (await (await tab.session).send("Target.getTargetInfo")).targetInfo
+            .targetId;
+          const { windowId } = await session.send("Browser.getWindowForTarget", {
+            targetId: openedId,
+          });
           if (life.windowId !== windowId)
             throw new ToolError("The tab did not open in the agents' window.");
-          tab.targetId = targetId;
+          tab.targetId = openedId;
           await protectAccountTab(await tab.session);
         } catch (cause) {
           await tab.page.close().catch(() => undefined);
