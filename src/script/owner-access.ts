@@ -1,13 +1,14 @@
-import type { Page } from "playwright-core";
 import { z } from "zod";
 import { checkAddress } from "../browser/browsers.ts";
-import { windowSize } from "../browser/emulate.ts";
+import { emulatedViewport, fitPage, reapplyEmulatedMedia } from "../browser/emulate.ts";
 import {
   ACTION_TIMEOUT_MS,
   type BrowserManager,
   NAVIGATION_TIMEOUT_MS,
 } from "../browser/manager.ts";
+import { beingRestored, type Tab } from "../browser/tab.ts";
 import { closedToAgents, openerKnown } from "../screens/closed-tabs.ts";
+import { TIMED_OUT, withDeadline } from "../shared/async.ts";
 import { ToolError } from "../shared/errors.ts";
 import { callMember, kindOf, memberOf } from "./host.ts";
 import { type Callable, isCallable, isObject, isText } from "./wire.ts";
@@ -131,6 +132,10 @@ const REMOVING = new Set(["off", "removeListener"]);
 
 const waitOptions = z.object({ predicate: z.custom<Callable<unknown>>(isCallable).optional() });
 
+const viewport = z.object({ width: z.number(), height: z.number() });
+
+const RESTORE_WAIT_MS = 2000;
+
 type Undo = () => Promise<void>;
 
 type Listener = { event: string; given: unknown; heard: Callable<unknown> };
@@ -139,7 +144,7 @@ export class OwnerAccess {
   private readonly manager: BrowserManager;
   private readonly reached = new WeakSet<object>();
   private readonly listeners: Listener[] = [];
-  private readonly resets = new Map<Page, Map<string, Undo>>();
+  private readonly resets = new Map<Tab, Map<string, Undo>>();
 
   constructor(manager: BrowserManager) {
     this.manager = manager;
@@ -175,29 +180,34 @@ export class OwnerAccess {
         await checkAddress("owner", z.string().parse(args[0]));
         return callMember(owner, method, args);
       };
-    const page = this.manager.tabOf(owner)?.page;
-    return page && this.pageMember(page, method);
+    const tab = this.manager.tabOf(owner);
+    return tab && this.pageMember(tab, method);
   }
 
-  private pageMember(page: Page, method: string): Callable<unknown> | undefined {
+  private pageMember(tab: Tab, method: string): Callable<unknown> | undefined {
+    const { page } = tab;
+    if (method === "viewportSize") return () => emulatedViewport(page) ?? page.viewportSize();
     if (method === "opener")
       return async () => {
         const opener = await page.opener();
         return opener && this.openPage(opener) ? opener : null;
       };
-    const reset = this.resetFor(page, method);
+    const reset = this.resetFor(tab, method);
     if (!reset) return undefined;
     return async (...args) => {
       const undo = await reset(args);
-      const undos = this.resets.get(page) ?? new Map<string, Undo>();
-      this.resets.set(page, undos);
+      const undos = this.resets.get(tab) ?? new Map<string, Undo>();
+      this.resets.set(tab, undos);
       if (method === "addLocatorHandler") undos.set(method + undos.size, undo);
       else if (!undos.has(method)) undos.set(method, undo);
+      if (method === "setViewportSize")
+        return fitPage(page, await tab.session, viewport.parse(args[0]));
       return callMember(page, method, args);
     };
   }
 
-  private resetFor(page: Page, method: string) {
+  private resetFor(tab: Tab, method: string) {
+    const { page } = tab;
     switch (method) {
       case "setExtraHTTPHeaders":
         return async () => () => page.setExtraHTTPHeaders({});
@@ -206,18 +216,19 @@ export class OwnerAccess {
       case "setDefaultNavigationTimeout":
         return async () => async () => page.setDefaultNavigationTimeout(NAVIGATION_TIMEOUT_MS);
       case "emulateMedia":
-        return async () => () =>
-          page.emulateMedia({
+        return async () => async () => {
+          await page.emulateMedia({
             media: null,
             colorScheme: null,
             reducedMotion: null,
             forcedColors: null,
             contrast: null,
           });
+          await reapplyEmulatedMedia(page);
+        };
       case "setViewportSize":
-        return async () => {
-          const size = await windowSize(page);
-          return () => page.setViewportSize(size);
+        return async () => async () => {
+          await fitPage(page, await tab.session, null);
         };
       case "addLocatorHandler":
         return async ([locator]: unknown[]) =>
@@ -231,7 +242,7 @@ export class OwnerAccess {
 
   private openPage<Candidate extends object>(page: Candidate) {
     const tab = this.manager.tabOf(page);
-    return tab !== undefined && !closedToAgents(tab);
+    return tab !== undefined && !closedToAgents(tab) && !beingRestored(tab);
   }
 
   private pageOf<Payload extends object>(payload: Payload) {
@@ -315,10 +326,21 @@ export class OwnerAccess {
 
   async release() {
     for (const listener of this.listeners.splice(0)) this.drop(listener);
-    const undos = [...this.resets].flatMap(([page, resets]) =>
-      page.isClosed() ? [] : [...resets.values()].toReversed(),
-    );
+    const resets = [...this.resets];
     this.resets.clear();
-    await Promise.all(undos.map((undo) => undo().catch(() => undefined)));
+    await Promise.all(resets.map(([tab, undos]) => this.restore(tab, [...undos.values()])));
+  }
+
+  private async restore(tab: Tab, undos: Undo[]) {
+    if (tab.page.isClosed()) return;
+    const restoring = Promise.all(undos.toReversed().map((undo) => undo()));
+    const ended = await withDeadline(restoring, RESTORE_WAIT_MS).catch(() => TIMED_OUT);
+    if (ended !== TIMED_OUT) return;
+    const unfinished = (tab.restoring ??= new Set());
+    unfinished.add(restoring);
+    void restoring.then(
+      () => unfinished.delete(restoring),
+      () => undefined,
+    );
   }
 }

@@ -20,7 +20,14 @@ import {
 import type { SecretStore } from "../shared/secrets.ts";
 import type { Notifier } from "../shared/notify.ts";
 import type { ToolCallExtra, ToolCallResult } from "../shared/tool-call.ts";
-import { drainEvents, ORPHANED_OWNER, type Tab, UNCLAIMED_OWNER } from "../browser/tab.ts";
+import {
+  beingRestored,
+  drainEvents,
+  notRestored,
+  ORPHANED_OWNER,
+  type Tab,
+  UNCLAIMED_OWNER,
+} from "../browser/tab.ts";
 import { DIALOG_TOOK_OVER, dialogBlocked, dialogLine, raceDialog } from "../browser/dialogs.ts";
 import { type CallScope, inCallScope } from "../shared/call-scope.ts";
 import { type Point, viewportOf } from "../page/human.ts";
@@ -259,6 +266,10 @@ export function defineTool<
       const targets = ids.flatMap((id) => deps.manager.peekTab(id) ?? []);
       if (targets.some(hiddenTab)) return rejected(SECRET_TAB);
       if (targets.some((target) => target.screen?.holder)) return rejected(OWNER_HAS_TAB);
+      const unfinished = [...(fields?.tabs ?? []), ...(tabId ? [tabId] : [])]
+        .flatMap((id) => deps.manager.peekTab(id) ?? [])
+        .find((target) => beingRestored(target) && !(target.dialog && spec.runsWithDialog));
+      if (unfinished) return rejected(describeError(notRestored(unfinished)));
       const tab = tabId === undefined ? undefined : deps.manager.peekTab(tabId);
       const moved = tab ? deps.manager.movedSinceSeen(tab) : undefined;
       const foreign =

@@ -379,6 +379,122 @@ test("an SVG that moves without end is drawn as it stands without its movement",
   expect(boundsOf(image, BLUE).x).toEqual([50, 109]);
 });
 
+const still = "@keyframes turn{from{background:blue}to{background:red}}";
+const turning = (tag = "div", look = "animation:turn 60s both") =>
+  `<style>${still}${tag}{display:block;margin:0;height:300px;background:green;${look}}</style><${tag}></${tag}>`;
+const shadow = (mode: string, body: string) =>
+  `<section><template shadowrootmode='${mode}'>${body}</template></section>`;
+const framed = (body: string, sandbox = "") =>
+  `<iframe ${sandbox} style='border:0;width:300px;height:300px' srcdoc="${body}"></iframe>`;
+
+test.each([
+  ["the page", turning()],
+  ["an open shadow root", shadow("open", turning())],
+  ["a closed shadow root", shadow("closed", turning())],
+  ["a frame", framed(turning())],
+  ["a frame in a sandbox", framed(turning(), "sandbox")],
+  [
+    "a frame with a data address",
+    `<iframe src='data:text/html,${encodeURIComponent(turning())}'></iframe>`,
+  ],
+  ["a closed shadow root in a frame", framed(shadow("closed", turning()))],
+])("movement in %s is drawn at its end", async (_name, body) => {
+  expect(pixel(await draw(page(body)), 50, 50)).toEqual(RED);
+});
+
+test.each([
+  ["the page", turning("div", "animation:turn 60s infinite both")],
+  ["a closed shadow root", shadow("closed", turning("div", "animation:turn 60s infinite both"))],
+  ["a frame", framed(turning("div", "animation:turn 60s infinite both"))],
+])("endless movement in %s is drawn as if there were none", async (_name, body) => {
+  expect(pixel(await draw(page(body)), 50, 50)).toEqual(GREEN);
+});
+
+const panels =
+  "<div style='height:600px;background:blue'></div><div style='height:600px;background:red'></div>";
+
+test.each(["whole", "close"] as const)(
+  "the %s picture of a scrolled page shows what the owner saw",
+  async (part) => {
+    const content = page(panels).replace("<html>", "<html data-turp-scroll='0 600'>");
+    const image = await draw(content, { part, mark: { type: "point", x: 0.5, y: 0.5 } });
+    expect(pixel(image, image.width / 2, image.height / 2)).toEqual(RED);
+  },
+);
+
+test("the close picture of a page scrolled sideways shows what the owner saw", async () => {
+  const wide =
+    "<div style='width:1600px;height:600px;background:linear-gradient(90deg,blue 50%,red 50%)'></div>";
+  const content = page(wide).replace("<html>", "<html data-turp-scroll='800 0'>");
+  const image = await draw(content, { part: "close", mark: { type: "point", x: 0.5, y: 0.5 } });
+  expect(pixel(image, image.width / 2, image.height / 2)).toEqual(RED);
+});
+
+test("the close picture of a scrolled part shows what the owner saw", async () => {
+  const content = page(
+    `<div data-turp-scroll='0 600' style='overflow:auto;height:600px'>${panels}</div>`,
+  );
+  const image = await draw(content, { part: "close", mark: { type: "point", x: 0.5, y: 0.5 } });
+  expect(pixel(image, image.width / 2, image.height / 2)).toEqual(RED);
+});
+
+test("a page that grows with the height of its picture is drawn to its end", async () => {
+  const image = await draw(
+    page(
+      "<div class='grows'></div>",
+      "<style>.grows{height:300px;background:red;transition:height 60s}" +
+        "@media (min-height:200px){.grows{height:500px}}@media (min-height:400px){.grows{height:700px}}</style>",
+    ),
+    { height: null },
+  );
+  expect(size(image)).toEqual({ width: 800, height: 700 });
+  expect(boundsOf(image, RED).y).toEqual([0, 699]);
+});
+
+test("a page that is always higher than its picture is as high as it is in the lowest one", async () => {
+  const image = await draw(page("<div style='height:calc(100vh + 300px)'></div>"), {
+    height: null,
+  });
+  expect(size(image)).toEqual({ width: 800, height: 301 });
+});
+
+const animated = (animation: string) =>
+  `<rect width='100' height='100' fill='green'>${animation}</rect>`;
+const turn = (rest: string) => `<animate attributeName='fill' from='blue' to='red' ${rest}/>`;
+
+test.each([
+  [
+    "repeats for a time",
+    turn("dur='1s' repeatCount='indefinite' repeatDur='3s' fill='freeze'"),
+    RED,
+  ],
+  [
+    "is stopped after its last turn",
+    turn("dur='1s' repeatCount='indefinite' end='3s' fill='freeze'"),
+    RED,
+  ],
+  ["takes two days", turn("dur='48h' fill='freeze'"), RED],
+  ["starts late", turn("begin='2h' dur='1s' fill='freeze'"), RED],
+  ["ends and goes back", turn("dur='60s'"), GREEN],
+  ["is set for good", "<set attributeName='fill' to='red' begin='5s'/>", RED],
+  ["repeats without end", turn("dur='1s' repeatCount='indefinite'"), GREEN],
+  [
+    "starts again after another without end",
+    turn("id='a' begin='0s;b.end' dur='1s'") + turn("id='b' begin='a.end' dur='1s'"),
+    GREEN,
+  ],
+])("an SVG part that %s is drawn as it stays", async (_name, animation, colour) => {
+  const image = await draw(svg("width='800' height='600'", animated(animation)), {
+    content: "svg",
+  });
+  expect(pixel(image, 50, 50)).toEqual(colour);
+});
+
+test("an SVG in a closed shadow root is drawn as it stays", async () => {
+  const drawing = svg("width='200' height='200'", animated(turn("dur='60s' fill='freeze'")));
+  expect(pixel(await draw(page(shadow("closed", drawing))), 50, 50)).toEqual(RED);
+});
+
 const plain = (colour: string) =>
   "data:image/svg+xml," +
   encodeURIComponent(

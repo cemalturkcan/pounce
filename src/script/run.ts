@@ -14,7 +14,7 @@ import { issuingSnapshot, pageLinks, pageText, shownTitle } from "../page/page.t
 import { registerSecret, type SecretField, type SecretStore } from "../shared/secrets.ts";
 import { interactiveOnly } from "../page/snapshot.ts";
 import { type CompareOptions, compareDesign } from "../visual/compare.ts";
-import type { ScriptWatch, Tab } from "../browser/tab.ts";
+import { beingRestored, notRestored, type ScriptWatch, type Tab } from "../browser/tab.ts";
 import type { AskAdapterSource } from "../ask/adapter-source.ts";
 import { CheckedRefs, type GivenRefs } from "./checked-refs.ts";
 import { mainWorldMember } from "./main-world.ts";
@@ -182,6 +182,7 @@ export async function runScript(
   };
   const work = new AgentWork(() => void host.halt({ reason: "cancelled", message: INTERRUPTED }));
   const drive = (target: Tab) => {
+    if (beingRestored(target)) throw notRestored(target);
     work.enter(target);
     (target.scripts ??= new Set()).add(watch);
     driven.add(target);
@@ -324,7 +325,7 @@ export async function runScript(
               browserContext.pages().filter((page) => {
                 const candidate = manager.tabOf(page);
                 return candidate
-                  ? !closedToAgents(candidate)
+                  ? !closedToAgents(candidate) && !beingRestored(candidate)
                   : !manager.screens && object !== ownerContext;
               });
           if (manager.screens && method !== "newPage") {

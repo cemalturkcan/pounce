@@ -86,8 +86,8 @@ test:e2e` passes, 2232 tests, 45 skipped. The skipped ones are cases that only t
 `tests/screens-socket` was sent to a running pounce or provoked from it, but `not_there_yet`, which it never says.
 
 These numbers and the measurements below are from before the last repairs (scripts and frames in the owner's browser, display
-cookies, hanging pages, early dialogs, copies). After them the 2188 unit tests pass, and so does each of the 30 e2e files that touch the
-changed parts, among them all of the socket and of the two browsers; the whole e2e suite was not run again.
+cookies, hanging pages, early dialogs, copies). After them the 2135 unit tests pass, and so did each e2e file that touches the changed
+parts, among them all of the socket and of the two browsers; the whole e2e suite was not run again.
 
 The specs of `main`, unchanged, against this code: 1379 pass and 189 fail, each through one of the differences listed above; the
 same specs in this branch are changed for exactly those. The switch and the way back were rehearsed with a stand-in service and
@@ -119,7 +119,12 @@ one case looked at, the capture inside a tab with cookies of its own did not sta
   The search (`src/browser/target-families.ts`) also serves the agents' browser, where a page with the shared cookies gets no local
   address (`src/browser/clean-tabs.ts`).
 - **Scripts in the owner's browser** (`src/script/owner-access.ts`) reach the methods and events that are named there and nothing
-  else. A new Playwright method is refused until it is added to that list.
+  else. A new Playwright method is refused until it is added to that list. What a script set for its tab goes back to what `emulate`
+  holds for it; when the page does not answer within 2 s the script ends anyway, and the tools refuse the tab (`restoring` in
+  `src/browser/tab.ts`) until it is as before. Only closing it, or answering its dialog, goes through.
+- **Copies** (`src/screens/draw-copy.ts`) end movement by hand, through the browser protocol: Playwright's own screenshot does not
+  reach closed shadow roots or SVG animations, and starts endless ones again after its picture, so nothing could be measured. The
+  close picture is taken by the protocol too, because Playwright enlarges only with another `devicePixelRatio`.
 - **Recording** (`src/browser/recording.ts`) records a tab to mp4 through the system ffmpeg.
 - **Downloads** (`src/browser/tab-watch.ts`, `src/browser/downloads.ts`) go to the folder set in Chrome, those of agents to
   `agent` below it. Names are claimed with an exclusive create and numbered like Chrome (`name (1).ext`).

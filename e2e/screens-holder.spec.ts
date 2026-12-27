@@ -285,6 +285,35 @@ test("a takeover releases held keys and mouse buttons before confirmation", asyn
   await give();
 });
 
+test("the owner takes an account tab as it was before the script that was stopped", async () => {
+  const { manager } = harness.deps;
+  const url = "https://192.0.2.20/";
+  await (
+    await manager.ensureContext("owner")
+  ).route(url, (route) =>
+    route.fulfill({ contentType: "text/html", body: "<title>Account</title>" }),
+  );
+  const { id: tab, page } = await manager.openTab("stdio", "owner");
+  await page.goto(url);
+  const look = () =>
+    page.evaluate(() => [innerWidth, innerHeight, matchMedia("print").matches] as const);
+  const before = await look();
+  const script = harness.call("run_script", {
+    tab,
+    code: `await page.emulateMedia({ media: "print" });
+    await page.setViewportSize({ width: 611, height: 500 });
+    await page.evaluate(() => { document.title = "Changed"; }); await sleep(60_000);`,
+  });
+  await page.waitForFunction(() => document.title === "Changed");
+  expect(await look()).toEqual([611, 500, true]);
+  const peer = await connect();
+  await takeTab(peer, tab, 1);
+  expect(await look()).toEqual(before);
+  expect((await script).isError).toBe(true);
+  peer.send({ kind: "close", tab, id: 2 });
+  await peer.done(2);
+});
+
 test("jobs running and queued before take do not resume on give", async () => {
   const { tab, peer, page, give } = await open();
   await harness.ok("run_script", { tab, background: true, code: hundred });

@@ -20,7 +20,7 @@ beforeAll(async () => {
   await context.route(publicSite + "**", (route) =>
     route.fulfill({
       contentType: "text/html",
-      body: `<title>${new URL(route.request().url()).pathname}</title><p id="p">text</p><script>console.log(location.pathname)</script>`,
+      body: `<meta name="viewport" content="width=device-width"><title>${new URL(route.request().url()).pathname}</title><p id="p">text</p><script>console.log(location.pathname)</script>`,
     }),
   );
   tab = openedTab(await mcp.ok("navigate", { browser: "owner", url: publicSite + "account" }));
@@ -231,6 +231,106 @@ test("what a script sets for its account tab ends with it", async () => {
     setTimeout(() => document.body.append(document.createElement("button")), 400);
   });
   await page.locator("button").click({ trial: true, force: true });
+});
+
+test("a script leaves the emulated media of its account tab as they were", async () => {
+  const { page } = mcp.deps.manager.getTab(tab);
+  const media = () =>
+    page.evaluate(() =>
+      ["print", "(prefers-color-scheme: dark)", "(prefers-reduced-motion: reduce)"].map(
+        (query) => matchMedia(query).matches,
+      ),
+    );
+  await mcp.ok("emulate", { tab, color_scheme: "dark", reduced_motion: "reduce" });
+  await script("await page.emulateMedia({ media: 'print', colorScheme: 'light' });");
+  expect(await media()).toEqual([false, true, true]);
+  await mcp.ok("emulate", { tab, reset: true });
+});
+
+const metrics = () =>
+  mcp.deps.manager
+    .getTab(tab)
+    .page.evaluate(() => [innerWidth, innerHeight, devicePixelRatio, navigator.maxTouchPoints]);
+
+test.each([
+  ["a sharp screen", { viewport: { width: 490, height: 550, scale: 2 } }],
+  ["a device", { device: "iPhone 15" }],
+  ["a size", { viewport: { width: 700, height: 520 } }],
+])("a script leaves %s as emulate set it, and so does the reset", async (_name, wish) => {
+  const natural = await metrics();
+  await mcp.ok("emulate", { tab, ...wish });
+  const emulated = await metrics();
+  const { value, text } = await script(
+    `await page.setViewportSize({ width: 611, height: 500 });
+    return [page.viewportSize(), await page.evaluate(() => [innerWidth, innerHeight])];`,
+  );
+  expect(value, text).toEqual([{ width: 611, height: 500 }, [611, 500]]);
+  expect(await metrics()).toEqual(emulated);
+  await mcp.ok("emulate", { tab, reset: true });
+  expect(await metrics()).toEqual(natural);
+});
+
+const HANG = "() => { const end = Date.now() + 6000; while (Date.now() < end); }";
+
+test("a script that leaves its page hanging is answered, and the tab waits until it is as before", async () => {
+  const own = openedTab(await mcp.ok("navigate", { browser: "owner", url: publicSite + "hangs" }));
+  const { page } = mcp.deps.manager.getTab(own);
+  const startedAt = Date.now();
+  const ended = await mcp.call("run_script", {
+    tab: own,
+    code: `await page.emulateMedia({ media: "print" }); await page.evaluate(${HANG});`,
+    timeout_ms: 1000,
+  });
+  expect(ended.text).toContain("timed out");
+  expect(Date.now() - startedAt).toBeLessThan(5000);
+  const look = () => mcp.call("evaluate", { tab: own, expression: "matchMedia('print').matches" });
+  expect((await look()).text).toMatch(/still has what a script set/);
+  const reached = await mcp.call("run_script", { code: `return tab("${own}").url();` });
+  expect(reached.text).toMatch(/still has what a script set/);
+  await page.evaluate(() => 1);
+  const later = await repeatUntil(
+    async () => {
+      const result = await look();
+      return result.isError ? undefined : result;
+    },
+    { delayMs: () => 50, giveUp: (made) => made > 100 },
+  );
+  expect(later?.structured?.value).toBe(false);
+  await mcp.ok("tabs", { close: own });
+});
+
+test("a tab that is not as before yet can be closed", async () => {
+  const own = openedTab(await mcp.ok("navigate", { browser: "owner", url: publicSite + "hangs" }));
+  await mcp.call("run_script", {
+    tab: own,
+    code: `await page.emulateMedia({ media: "print" }); await page.evaluate(() => { for (;;); });`,
+    timeout_ms: 1000,
+  });
+  await mcp.ok("tabs", { close: own, force: true });
+  expect(mcp.deps.manager.peekTab(own)).toBeUndefined();
+});
+
+test("a dialog that keeps a tab from being as before can be answered", async () => {
+  const own = openedTab(await mcp.ok("navigate", { browser: "owner", url: publicSite + "asks" }));
+  await mcp.call("run_script", {
+    tab: own,
+    code: `page.on("dialog", () => undefined); await page.emulateMedia({ media: "print" });
+    await page.evaluate(() => { setTimeout(() => alert("Wait"), 0); }); await sleep(20_000);`,
+    timeout_ms: 1000,
+  });
+  await mcp.ok("dialog", { tab: own, action: "accept" });
+  const looked = await repeatUntil(
+    async () => {
+      const result = await mcp.call("evaluate", {
+        tab: own,
+        expression: "matchMedia('print').matches",
+      });
+      return result.isError ? undefined : result;
+    },
+    { delayMs: () => 50, giveUp: (made) => made > 100 },
+  );
+  expect(looked?.structured?.value).toBe(false);
+  await mcp.ok("tabs", { close: own });
 });
 
 test("a script leaves no listener on the owner's browser", async () => {

@@ -388,8 +388,12 @@ in its bytes, with `format`, `width` and `height`. It is a tab in no list.
   the point. The least size, 400 × 300, is counted in CSS px of the copy, so the picture has at least 800 × 600 px of its own.
 - **Filled:** With one of `width` and `height`, an `image` or `svg` keeps its proportions. An `svg` that names no size has that of
   its `viewBox`, and without one 300 × 150. An `html` without a `width` is `invalid`.
-- **Filled:** Animations that end are drawn at their end, endless ones as if there were none. That holds for CSS, for SVG and
-  within shadow roots, however long they take.
+- **Filled:** Animations that end are drawn at their end, endless ones as if there were none. That holds for CSS and SVG, in
+  the page, its frames and its shadow roots, open or closed. An SVG animation that has not ended after 30 days counts as endless.
+  A moving SVG inside an `<img>` or a background is drawn as it begins: the browser gives no hold on it.
+- **Filled:** Sizes, places and marks are taken after that. An `html` without a `height` is made as high as its content until that
+  stays; when it still grows after three times, as with parts of `100vh` one below the other, it is as high as its content is in
+  the lowest window.
 - **Filled:** The page of a copy sees one px per CSS px (`devicePixelRatio` 1) in every picture, so the twofold close picture shows
   the same content as the whole one, only sharper.
 - **Filled:** The copy is drawn in a browser of its own without a window, a profile or a way to any address. It is started for

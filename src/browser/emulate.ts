@@ -459,6 +459,17 @@ async function applyMetrics(state: EmulationState) {
   });
 }
 
+async function applyMedia({ session, media }: EmulationState) {
+  await session.send("Emulation.setEmulatedMedia", {
+    features: [...media].map(([name, value]) => ({ name, value })),
+  });
+}
+
+export async function reapplyEmulatedMedia(page: Page) {
+  const state = states.get(page);
+  if (state?.media.size) await applyMedia(state);
+}
+
 function describeViewport(state: EmulationState) {
   const { metrics, size } = state;
   if (metrics) {
@@ -474,7 +485,7 @@ function noteViewport(state: EmulationState) {
   else state.settings.delete("viewport");
 }
 
-export async function windowSize(page: Page): Promise<Size> {
+async function windowSize(page: Page): Promise<Size> {
   return (
     page.viewportSize() ??
     page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }))
@@ -552,9 +563,7 @@ export async function emulate(page: Page, input: EmulateInput, profile: ProfileS
         "prefers-reduced-motion",
         input.reducedMotion === "none" ? "" : input.reducedMotion,
       );
-    await session.send("Emulation.setEmulatedMedia", {
-      features: [...state.media].map(([name, value]) => ({ name, value })),
-    });
+    await applyMedia(state);
     for (const [name, value] of state.media) {
       if (value) settings.set(name, value);
       else settings.delete(name);
@@ -619,7 +628,15 @@ export async function resetEmulation(page: Page, profile: ProfileSettings) {
   return { cleared, size: state.sizeBefore };
 }
 
-const fits = new WeakMap<Page, Size>();
+const fits = new WeakMap<Page, { size: Size; session: CDPSession }>();
+
+function shownMetrics(page: Page) {
+  const state = states.get(page);
+  const fit = fits.get(page);
+  if (!fit) return state?.metrics && { session: state.session, metrics: state.metrics };
+  const { deviceScaleFactor = 0, mobile = false } = state?.metrics ?? {};
+  return { session: fit.session, metrics: { ...fit.size, deviceScaleFactor, mobile } };
+}
 
 async function takeViewport(page: Page) {
   const size = page.viewportSize();
@@ -630,22 +647,18 @@ async function takeViewport(page: Page) {
 
 export async function fitPage(page: Page, tabSession: CDPSession, size: Size | null) {
   const state = states.get(page);
-  const { deviceScaleFactor = 0, mobile = false } = state?.metrics ?? {};
   const session = state?.metrics ? state.session : tabSession;
   if (size) {
-    fits.set(page, size);
-    await session.send("Emulation.setDeviceMetricsOverride", {
-      ...size,
-      deviceScaleFactor,
-      mobile,
-    });
+    fits.set(page, { size, session });
+    const shown = shownMetrics(page);
+    if (shown) await session.send("Emulation.setDeviceMetricsOverride", shown.metrics);
     return;
   }
   if (!fits.delete(page)) return;
   if (state?.metrics) await applyMetrics(state);
   else {
     await session.send("Emulation.clearDeviceMetricsOverride");
-    await takeViewport(page);
+    if (!fits.has(page)) await takeViewport(page);
   }
   await repaint(session);
 }
@@ -654,19 +667,20 @@ export const emulationSession = (page: Page) => states.get(page)?.session;
 
 export function emulatedViewport(page: Page): Size | undefined {
   const fitted = fits.get(page);
-  if (fitted) return fitted;
+  if (fitted) return fitted.size;
   const metrics = states.get(page)?.metrics;
   return metrics && { width: metrics.width, height: metrics.height };
 }
 
 export async function reapplyEmulatedViewport(page: Page) {
-  const state = states.get(page);
-  if (!state?.metrics) return false;
-  await state.session.send("Emulation.setDeviceMetricsOverride", {
-    ...state.metrics,
-    width: state.metrics.width + 1,
+  const shown = shownMetrics(page);
+  if (!shown) return false;
+  const { session, metrics } = shown;
+  await session.send("Emulation.setDeviceMetricsOverride", {
+    ...metrics,
+    width: metrics.width + 1,
   });
-  await state.session.send("Emulation.setDeviceMetricsOverride", state.metrics);
+  await session.send("Emulation.setDeviceMetricsOverride", metrics);
   return true;
 }
 

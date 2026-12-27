@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { ServerMessage } from "../screens/messages.ts";
 import type { BrowserName } from "./browsers.ts";
 import type { IssuedRef } from "./ref.ts";
+import { ToolError } from "../shared/errors.ts";
 import { localClock } from "../shared/output.ts";
 
 export const CONSOLE_LIMIT = 300;
@@ -123,7 +124,17 @@ export type Tab = {
   humanInput?: PointerState;
   scripts?: Set<ScriptWatch>;
   queuedScripts?: Set<QueuedScript>;
+  restoring?: Set<Promise<unknown>>;
 };
+
+export const beingRestored = (tab: Tab) => Boolean(tab.restoring?.size);
+
+export function notRestored(tab: Tab) {
+  return new ToolError(
+    `${tab.id} still has what a script set for it, because its page did not answer when the script ended.`,
+    "Try again when the page answers, or close the tab and open the address in a new one.",
+  );
+}
 
 export type ScriptWatch = { owner: string; log: (line: string) => void; end: () => void };
 

@@ -28,7 +28,7 @@
     "import-profile": "bun src/server.ts --import-profile",
     "build:binary": "bun scripts/build-binary.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "bun test src scripts --parallel=$(( ($(nproc) + 1) / 2 ))",
+    "test": "bun test ./src ./scripts --parallel=$(( ($(nproc) + 1) / 2 ))",
     "test:e2e": "bun test --timeout 300000 e2e --parallel=$(( ($(nproc) + 1) / 2 )) --timings=e2e/timings.json",
     "fmt": "oxfmt",
     "fmt:check": "oxfmt --check",

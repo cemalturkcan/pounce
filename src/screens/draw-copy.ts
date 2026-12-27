@@ -1,6 +1,7 @@
-import type { BrowserContext, Page } from "playwright-core";
+import type { BrowserContext, CDPSession, Page } from "playwright-core";
 import { launchOptions, loadChromium, skipInjectRoute } from "../browser/launch.ts";
 import type { Config } from "../config/config.ts";
+import { repeatUntil } from "../shared/async.ts";
 import { ScreenError, type Answer, type RequestOf, type ScreenContext } from "./request.ts";
 
 type Draw = RequestOf<"draw">;
@@ -28,6 +29,8 @@ const ROOM = 40;
 const CLOSE_SIZE = { width: 400, height: 300 };
 const CLOSE_SCALE = 2;
 const LEAST_SIZE = { width: 1, height: 1 };
+const HEIGHT_ROUNDS = 3;
+const SVG_END_S = 30 * 24 * 60 * 60;
 
 const failed = (message: string) => new ScreenError("failed", message);
 
@@ -44,47 +47,111 @@ async function load(context: BrowserContext, contentType: string, body: Buffer, 
       : route.abort("aborted"),
   );
   await page.goto(COPY_URL);
-  await page.evaluate(moveToEnd);
+  await settle(page);
   return page;
 }
 
-async function moveToEnd() {
-  const settled = new Set<Animation>();
-  const roots: (Document | ShadowRoot)[] = [document];
-  for (const root of roots)
-    for (const { shadowRoot } of root.querySelectorAll("*")) if (shadowRoot) roots.push(shadowRoot);
-  const moving = () =>
-    roots
-      .flatMap((root) => root.getAnimations())
-      .filter(
-        (animation) =>
-          animation.effect &&
-          animation.playbackRate !== 0 &&
-          animation.playState !== "finished" &&
-          !settled.has(animation),
-      );
-  await document.fonts.ready;
-  for (let animations = moving(); animations.length; animations = moving())
-    for (const animation of animations) {
-      settled.add(animation);
-      if (Number.isFinite(animation.effect?.getComputedTiming().endTime)) animation.finish();
-      else animation.cancel();
+async function endMovement(this: Document | ShadowRoot, svgEnd: number) {
+  await (this.ownerDocument ?? document).fonts.ready;
+  const moving = this.getAnimations().filter(({ playState }) => playState !== "finished");
+  for (const animation of moving)
+    if (Number.isFinite(animation.effect?.getComputedTiming().endTime)) animation.finish();
+    else animation.cancel();
+  for (const drawing of this.querySelectorAll("svg")) {
+    if (drawing.ownerSVGElement) continue;
+    drawing.pauseAnimations();
+    drawing.setCurrentTime(svgEnd);
+  }
+  for (const part of this.querySelectorAll<SVGAnimationElement>(
+    "animate,animateMotion,animateTransform,set",
+  ))
+    try {
+      part.getStartTime();
+      part.getSimpleDuration();
+      part.remove();
+    } catch {
+      continue;
     }
-  for (const root of roots)
-    for (const drawing of root.querySelectorAll("svg")) {
-      if (drawing.ownerSVGElement) continue;
-      for (const part of drawing.querySelectorAll(
-        "[repeatCount='indefinite'],[repeatDur='indefinite']",
-      ))
-        part.remove();
-      drawing.pauseAnimations();
-      drawing.setCurrentTime(24 * 60 * 60);
-    }
+  return moving.length > 0;
+}
+
+type Tree = {
+  backendNodeId: number;
+  nodeType: number;
+  shadowRootType?: string;
+  children?: Tree[];
+  shadowRoots?: Tree[];
+  contentDocument?: Tree;
+};
+
+const DOCUMENT_NODE = 9;
+
+function rootsIn(node: Tree): number[] {
+  const { backendNodeId, nodeType, shadowRootType, children = [], shadowRoots = [] } = node;
+  if (shadowRootType === "user-agent") return [];
+  const inner = [
+    ...children,
+    ...shadowRoots,
+    ...(node.contentDocument ? [node.contentDocument] : []),
+  ];
+  return [
+    ...(nodeType === DOCUMENT_NODE || shadowRootType ? [backendNodeId] : []),
+    ...inner.flatMap(rootsIn),
+  ];
+}
+
+async function endMovements(session: CDPSession) {
+  const { root } = await session.send("DOM.getDocument", { depth: -1, pierce: true });
+  const moved = await Promise.all(
+    rootsIn(root).map(async (backendNodeId) => {
+      const { object } = await session.send("DOM.resolveNode", { backendNodeId });
+      const { result, exceptionDetails } = await session.send("Runtime.callFunctionOn", {
+        objectId: object.objectId,
+        functionDeclaration: endMovement.toString(),
+        arguments: [{ value: SVG_END_S }],
+        awaitPromise: true,
+        returnByValue: true,
+      });
+      if (exceptionDetails) throw failed("The browser cannot stop what moves in this copy.");
+      return result.value === true;
+    }),
+  );
+  return moved.includes(true);
+}
+
+async function painted(page: Page) {
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      }),
+  );
+}
+
+async function settle(page: Page) {
+  const context = page.context();
+  const apart = await Promise.all(
+    page
+      .frames()
+      .filter((frame) => frame !== page.mainFrame())
+      .map((frame) => context.newCDPSession(frame).catch(() => undefined)),
+  );
+  const sessions = [await context.newCDPSession(page), ...apart.filter((session) => !!session)];
+  await repeatUntil(
+    async () => {
+      await painted(page);
+      const moved = await Promise.all(sessions.map(endMovements));
+      return moved.includes(true) ? undefined : true;
+    },
+    { delayMs: () => 0, giveUp: () => false },
+  );
+  await painted(page);
+  await Promise.all(sessions.map((session) => session.detach()));
 }
 
 async function resize(page: Page, size: Size) {
   await page.setViewportSize(size);
-  await page.evaluate(moveToEnd);
+  await settle(page);
 }
 
 const pixels = ({ width, height }: Size) => ({
@@ -100,18 +167,30 @@ function sized(own: Size, { width, height }: Draw): Size {
   });
 }
 
+const heightOf = (page: Page) =>
+  page.evaluate(() => (document.scrollingElement ?? document.documentElement).scrollHeight);
+
+async function growToContent(page: Page, width: number) {
+  const natural = await heightOf(page);
+  let height = natural;
+  const enough = await repeatUntil(
+    async () => {
+      await resize(page, { width, height });
+      const needed = await heightOf(page);
+      if (needed <= height) return height;
+      height = needed;
+    },
+    { delayMs: () => 0, giveUp: (made) => made >= HEIGHT_ROUNDS },
+  );
+  if (enough) return enough;
+  await resize(page, { width, height: natural });
+  return natural;
+}
+
 async function loadHtml(context: BrowserContext, bytes: Buffer, { width, height }: Draw) {
   if (!width) throw new ScreenError("invalid", "A page needs a width.");
   const page = await load(context, HTML, bytes, { width, height: height ?? LEAST_SIZE.height });
-  const size = {
-    width,
-    height:
-      height ??
-      (await page.evaluate(
-        () => (document.scrollingElement ?? document.documentElement).scrollHeight,
-      )),
-  };
-  await resize(page, size);
+  const size = { width, height: height ?? (await growToContent(page, width)) };
   await page.evaluate(() => {
     for (const part of document.querySelectorAll("[data-turp-scroll]")) {
       const [left, top] = (part.getAttribute("data-turp-scroll") ?? "").split(" ").map(Number);
@@ -296,15 +375,13 @@ const rectOf = ({ left, top, right, bottom }: Box) => ({
 });
 
 async function shoot(page: Page, box: Box, scale: number) {
-  await page.evaluate(
-    () =>
-      new Promise<void>((resolve) => {
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-      }),
-  );
+  await painted(page);
+  const clip = rectOf(box);
+  if (scale === 1) return page.screenshot({ caret: "initial", clip });
   const session = await page.context().newCDPSession(page);
+  const { cssVisualViewport: seen } = await session.send("Page.getLayoutMetrics");
   const { data } = await session.send("Page.captureScreenshot", {
-    clip: { ...rectOf(box), scale },
+    clip: { ...clip, x: seen.pageX + clip.x, y: seen.pageY + clip.y, scale },
   });
   return Buffer.from(data, "base64");
 }
