@@ -116,6 +116,8 @@ one case looked at, the capture inside a tab with cookies of its own did not sta
   their own.
 - **What the owner's browser opens** (`src/browser/guard-documents.ts`). Every document request is paused and traced through its
   frame and its openers to a tab; local addresses fail for the agents' tabs only. A frame that no page claims is stopped.
+  The search (`src/browser/target-families.ts`) also serves the agents' browser, where a page with the shared cookies gets no local
+  address (`src/browser/clean-tabs.ts`).
 - **Scripts in the owner's browser** (`src/script/owner-access.ts`) reach the methods and events that are named there and nothing
   else. A new Playwright method is refused until it is added to that list.
 - **Recording** (`src/browser/recording.ts`) records a tab to mp4 through the system ffmpeg.

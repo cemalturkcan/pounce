@@ -137,7 +137,7 @@ A tab:
   memory, and goes with its session and the last of its tabs. `move` takes it to the new session when that has none yet.
 - **Filled:** The place of a tab is settled when it opens. A tool that would take it to an address of the other kind is refused
   and told to open a new tab. A page with the shared cookies that leads to a local address gets no
-  answer there, and the agent is told; pounce goes by the name in the address then, and lets one without a dot pass. The tabs a page opens have the cookies of their opener.
+  answer there, also in a frame at any depth or in a popup, and the agent is told; pounce goes by the name in the address then, and lets one without a dot pass. The tabs a page opens have the cookies of their opener.
 - **Filled:** `navigate` with `clean: true`, and `openTab(url, "clean")` in a script, open a tab with cookies of its own, for any
   address. They go when it and the tabs its pages opened are closed. The owner's browser has none.
 - **A tab goes with its session**, unless it is kept or the owner has it. One of an ended session closes as soon as it is

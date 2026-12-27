@@ -1,0 +1,117 @@
+import type { CDPSession } from "playwright-core";
+import { z } from "zod";
+import { TIMED_OUT, withDeadline } from "../shared/async.ts";
+import { parseJson } from "../shared/decode.ts";
+
+const FRAME_SEARCH_MS = 8000;
+const FRAMED = new Set(["page", "iframe"]);
+
+type FrameTree = { frame: { id: string }; childFrames?: FrameTree[] };
+
+const frameTree: z.ZodType<FrameTree> = z.object({
+  frame: z.object({ id: z.string() }),
+  get childFrames() {
+    return z.array(frameTree).optional();
+  },
+});
+const frameTreeReply = z.object({ result: z.object({ frameTree }) });
+
+const hasFrame = ({ frame, childFrames = [] }: FrameTree, id: string): boolean =>
+  frame.id === id || childFrames.some((child) => hasFrame(child, id));
+
+async function frameTreeOf(session: CDPSession, targetId: string) {
+  const { sessionId } = await session.send("Target.attachToTarget", { targetId });
+  const answer = Promise.withResolvers<FrameTree>();
+  const received = (event: { sessionId: string; message: string }) => {
+    if (event.sessionId !== sessionId) return;
+    const reply = parseJson(event.message, frameTreeReply);
+    if (reply.success) answer.resolve(reply.data.result.frameTree);
+  };
+  const detached = (event: { sessionId: string }) => {
+    if (event.sessionId === sessionId) answer.reject(new Error("The target closed."));
+  };
+  session.on("Target.receivedMessageFromTarget", received);
+  session.on("Target.detachedFromTarget", detached);
+  try {
+    await session.send("Target.sendMessageToTarget", {
+      sessionId,
+      message: JSON.stringify({ id: 1, method: "Page.getFrameTree" }),
+    });
+    return await withDeadline(answer.promise, FRAME_SEARCH_MS);
+  } finally {
+    session.off("Target.receivedMessageFromTarget", received);
+    session.off("Target.detachedFromTarget", detached);
+    await session.send("Target.detachFromTarget", { sessionId }).catch(() => undefined);
+  }
+}
+
+type Target<Agent> = { type: string; holder?: string; openedBy?: Agent };
+
+export class TargetFamilies<Agent> {
+  private readonly targets = new Map<string, Target<Agent>>();
+  private readonly session: CDPSession;
+  private readonly agentOf: (id: string) => Agent | undefined;
+
+  private constructor(session: CDPSession, agentOf: (id: string) => Agent | undefined) {
+    this.session = session;
+    this.agentOf = agentOf;
+    session.on("Target.targetCreated", ({ targetInfo }) => {
+      const { targetId, type, openerId, parentFrameId, parentId } = targetInfo;
+      this.targets.set(targetId, {
+        type,
+        holder: type === "iframe" ? (parentFrameId ?? parentId) : undefined,
+        openedBy: openerId === undefined ? undefined : this.familyOf(openerId),
+      });
+    });
+    session.on("Target.targetDestroyed", ({ targetId }) => {
+      this.targets.delete(targetId);
+    });
+  }
+
+  static async watch<Agent>(session: CDPSession, agentOf: (id: string) => Agent | undefined) {
+    const families = new TargetFamilies(session, agentOf);
+    await session.send("Target.setDiscoverTargets", { discover: true });
+    return families;
+  }
+
+  private familyOf(id: string): Agent | undefined {
+    const target = this.targets.get(id);
+    return (
+      this.agentOf(id) ??
+      target?.openedBy ??
+      (target?.holder === undefined ? undefined : this.familyOf(target.holder))
+    );
+  }
+
+  private async holds(id: string, frameId: string) {
+    try {
+      const tree = await frameTreeOf(this.session, id);
+      if (tree !== TIMED_OUT) return hasFrame(tree, frameId);
+    } catch (cause) {
+      if (!this.targets.has(id)) return false;
+      throw cause;
+    }
+    throw new Error("The target did not answer.");
+  }
+
+  private search(frameId: string) {
+    return [...this.targets]
+      .filter(([, { type }]) => FRAMED.has(type))
+      .map(([id]) => ({ agent: this.familyOf(id), held: this.holds(id, frameId) }));
+  }
+
+  async find(frameId: string): Promise<{ agent?: Agent } | undefined> {
+    if (this.targets.has(frameId)) return { agent: this.familyOf(frameId) };
+    const searches = this.search(frameId);
+    const holder = Promise.any(
+      searches.map(async ({ agent, held }) => {
+        if (await held) return { agent };
+        throw new Error("Not here.");
+      }),
+    );
+    const outsideAgents = Promise.all(
+      searches.filter(({ agent }) => agent !== undefined).map(({ held }) => held),
+    ).then((answers) => (answers.includes(true) ? holder : { agent: undefined }));
+    return Promise.any([holder, outsideAgents]).catch(() => undefined);
+  }
+}

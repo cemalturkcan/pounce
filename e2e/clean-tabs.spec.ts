@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import type { Page } from "playwright-core";
 import type { Tab } from "../src/browser/tab.ts";
-import { repeatUntil } from "../src/shared/async.ts";
+import { repeatUntil, sleep } from "../src/shared/async.ts";
 import { useMcpHarness } from "../tests/mcpHarness.ts";
 import { connectPeer, serveScreens } from "./screens-peer.ts";
 import { openedTab } from "./tools-harness.ts";
@@ -143,6 +144,79 @@ test("a link of a public page does not reach a local address with the shared coo
   await page.click("#local");
   expect((await failed).url()).toBe(app);
   expect(await harness.ok("read_page", { tab }).catch(() => "")).not.toContain("nobody");
+});
+
+const FRAMING = "https://192.0.2.20/";
+
+async function addFrame(page: Page, address: string) {
+  const answered = Promise.race([
+    page.waitForEvent("requestfinished", (request) => request.url() === address),
+    page.waitForEvent("requestfailed", (request) => request.url() === address),
+  ]);
+  await page
+    .frames()
+    .at(-1)
+    ?.evaluate((src) => {
+      document.body.append(
+        Object.assign(document.createElement("iframe"), {
+          src,
+          allow: "local-network-access; local-network; loopback-network",
+        }),
+      );
+    }, address);
+  return (await answered).failure()?.errorText ?? "loaded";
+}
+
+test.each(["the tab", "a frame of another site", "its popup", "a popup whose opener is gone"])(
+  "a local frame inside %s with the shared cookies is refused and told",
+  async (where) => {
+    const tab = await openAs("stdio", PUBLIC);
+    let { page } = tab;
+    await page.context().grantPermissions(["local-network-access"]);
+    await page
+      .context()
+      .route(`${FRAMING}**`, (route) =>
+        route.fulfill({ contentType: "text/html", body: "<title>Framing</title>" }),
+      );
+    if (where === "a frame of another site") expect(await addFrame(page, FRAMING)).toBe("loaded");
+    if (where.includes("popup")) {
+      const opened = page.waitForEvent("popup");
+      await page.evaluate((url) => void window.open(url), PUBLIC);
+      page = await opened;
+      await page.waitForLoadState();
+    }
+    if (where.endsWith("gone")) await tab.page.close();
+    expect(await addFrame(page, `${app}framed`)).toContain("ERR_BLOCKED_BY_CLIENT");
+    const holder = harness.deps.manager.listTabs().find((candidate) => candidate.page === page);
+    if (!holder) throw new Error("No tab.");
+    expect(await harness.ok("run_script", { tab: holder.id, code: "return 1" })).toMatch(
+      /framed did not load here.*new tab/,
+    );
+    await page.close();
+  },
+);
+
+test("a local frame inside a tab with the local cookies of its job is signed in", async () => {
+  const { page } = await openAs(session("job"), `${app}in?user=ada`);
+  expect(await addFrame(page, `${app}framed`)).toBe("loaded");
+  expect(await page.frames().at(-1)?.title()).toBe("ada");
+});
+
+test("a local frame loads while the page around it asks", async () => {
+  const { page } = await openAs(session("job"), app);
+  const loaded = page.waitForEvent("requestfinished", {
+    predicate: (request) => request.url().endsWith("framed"),
+    timeout: 20_000,
+  });
+  const asked = page.waitForEvent("dialog");
+  await page.evaluate((src) => {
+    document.body.append(Object.assign(document.createElement("iframe"), { src }));
+    setTimeout(() => alert("Wait"), 0);
+  }, `${app}framed`);
+  const dialog = await asked;
+  await sleep(9000);
+  await dialog.accept();
+  expect((await loaded).failure()).toBeNull();
 });
 
 test("a script opens local and clean tabs with their own cookies", async () => {

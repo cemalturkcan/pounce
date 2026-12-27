@@ -286,7 +286,7 @@ export class BrowserManager {
       if (!browser) throw new ToolError("The owner's browser ended.");
       await context.addInitScript(stopPopupDocument);
       const session = await this.browserCDPSession(browser);
-      await guardDocuments(session, (id) => this.listTabs().some((tab) => tab.targetId === id));
+      await guardDocuments(session, (id) => this.listTabs().find((tab) => tab.targetId === id));
       const account = life.windowClosed ? undefined : await ownerWindow(context, session);
       life.windowId = account?.windowId;
       session.on("Target.targetDestroyed", ({ targetId }) => {

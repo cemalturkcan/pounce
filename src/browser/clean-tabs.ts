@@ -4,6 +4,7 @@ import { localName, localPage } from "./browsers.ts";
 import type { BrowserLife } from "./browsers.ts";
 import { contextOptions } from "./launch.ts";
 import { pushEvent, type Tab } from "./tab.ts";
+import { TargetFamilies } from "./target-families.ts";
 
 export type TabPlace = { address?: string; clean?: boolean; beside?: BrowserContext };
 
@@ -178,23 +179,18 @@ export async function guardSharedCookies(
   session: CDPSession,
   sharedTab: (targetId: string) => Tab | undefined,
 ) {
-  async function tabOf(targetId: string) {
-    const known = sharedTab(targetId);
-    if (known) return known;
-    const info = await session.send("Target.getTargetInfo", { targetId }).catch(() => undefined);
-    const { type, openerId } = info?.targetInfo ?? {};
-    return type === "page" && openerId ? sharedTab(openerId) : undefined;
-  }
+  const families = await TargetFamilies.watch(session, sharedTab);
   async function decide(requestId: string, url: string, frameId: string) {
     const host = URL.parse(url)?.hostname;
-    const tab = host && localName(host) ? await tabOf(frameId) : undefined;
-    if (!tab) {
+    const place = host && localName(host) ? await families.find(frameId) : { agent: undefined };
+    if (place && !place.agent) {
       await session.send("Fetch.continueRequest", { requestId });
       return;
     }
     await session.send("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" });
+    if (!place?.agent) return;
     pushEvent(
-      tab,
+      place.agent,
       `${url.slice(0, 200)} did not load here, because local addresses have cookies of their own for each job. ${NEW_TAB}`,
     );
   }
