@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { checkAddress } from "../browser/browsers.ts";
-import { emulatedViewport, fitPage, reapplyEmulatedMedia } from "../browser/emulate.ts";
+import { setDisplay } from "../browser/page-display.ts";
 import {
   ACTION_TIMEOUT_MS,
   type BrowserManager,
@@ -134,6 +134,14 @@ const waitOptions = z.object({ predicate: z.custom<Callable<unknown>>(isCallable
 
 const viewport = z.object({ width: z.number(), height: z.number() });
 
+const media = z.object({
+  media: z.enum(["screen", "print"]).nullish(),
+  colorScheme: z.enum(["light", "dark", "no-preference"]).nullish(),
+  reducedMotion: z.enum(["reduce", "no-preference"]).nullish(),
+  forcedColors: z.enum(["active", "none"]).nullish(),
+  contrast: z.enum(["more", "no-preference"]).nullish(),
+});
+
 const RESTORE_WAIT_MS = 2000;
 
 type Undo = () => Promise<void>;
@@ -144,6 +152,7 @@ export class OwnerAccess {
   private readonly manager: BrowserManager;
   private readonly reached = new WeakSet<object>();
   private readonly listeners: Listener[] = [];
+  private readonly display = Symbol("script");
   private readonly resets = new Map<Tab, Map<string, Undo>>();
 
   constructor(manager: BrowserManager) {
@@ -167,6 +176,19 @@ export class OwnerAccess {
   }
 
   replacement<Owner extends object>(owner: Owner, method: string): Callable<unknown> | undefined {
+    const tab = this.manager.tabOf(owner);
+    if (tab && (method === "setViewportSize" || method === "emulateMedia"))
+      return async (value) => {
+        const undos = this.undosFor(tab);
+        undos.set("display", () => setDisplay(tab.page, this.display));
+        await setDisplay(
+          tab.page,
+          this.display,
+          method === "setViewportSize"
+            ? { viewport: viewport.parse(value) }
+            : { media: media.parse(value ?? {}) },
+        );
+      };
     if (!this.covers(owner) || memberOf(owner, method) === undefined) return undefined;
     const kind = kindOf(owner);
     if (!COMMON.has(method) && !NAMED.get(kind)?.has(method))
@@ -180,13 +202,17 @@ export class OwnerAccess {
         await checkAddress("owner", z.string().parse(args[0]));
         return callMember(owner, method, args);
       };
-    const tab = this.manager.tabOf(owner);
     return tab && this.pageMember(tab, method);
+  }
+
+  private undosFor(tab: Tab) {
+    const undos = this.resets.get(tab) ?? new Map<string, Undo>();
+    this.resets.set(tab, undos);
+    return undos;
   }
 
   private pageMember(tab: Tab, method: string): Callable<unknown> | undefined {
     const { page } = tab;
-    if (method === "viewportSize") return () => emulatedViewport(page) ?? page.viewportSize();
     if (method === "opener")
       return async () => {
         const opener = await page.opener();
@@ -196,12 +222,9 @@ export class OwnerAccess {
     if (!reset) return undefined;
     return async (...args) => {
       const undo = await reset(args);
-      const undos = this.resets.get(tab) ?? new Map<string, Undo>();
-      this.resets.set(tab, undos);
+      const undos = this.undosFor(tab);
       if (method === "addLocatorHandler") undos.set(method + undos.size, undo);
       else if (!undos.has(method)) undos.set(method, undo);
-      if (method === "setViewportSize")
-        return fitPage(page, await tab.session, viewport.parse(args[0]));
       return callMember(page, method, args);
     };
   }
@@ -215,21 +238,6 @@ export class OwnerAccess {
         return async () => async () => page.setDefaultTimeout(ACTION_TIMEOUT_MS);
       case "setDefaultNavigationTimeout":
         return async () => async () => page.setDefaultNavigationTimeout(NAVIGATION_TIMEOUT_MS);
-      case "emulateMedia":
-        return async () => async () => {
-          await page.emulateMedia({
-            media: null,
-            colorScheme: null,
-            reducedMotion: null,
-            forcedColors: null,
-            contrast: null,
-          });
-          await reapplyEmulatedMedia(page);
-        };
-      case "setViewportSize":
-        return async () => async () => {
-          await fitPage(page, await tab.session, null);
-        };
       case "addLocatorHandler":
         return async ([locator]: unknown[]) =>
           async () => {

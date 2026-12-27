@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import type { BrowserContext } from "playwright-core";
 import { z } from "zod";
+import { emulationSession } from "../src/browser/emulate.ts";
 import { repeatUntil } from "../src/shared/async.ts";
 import { startMcpHarness, type McpHarness } from "../tests/mcpHarness.ts";
 import { startFixture, type Fixture } from "./fixture.ts";
@@ -268,6 +269,90 @@ test.each([
   expect(await metrics()).toEqual(emulated);
   await mcp.ok("emulate", { tab, reset: true });
   expect(await metrics()).toEqual(natural);
+});
+
+test.each([1, 2])(
+  "a screenshot keeps the script's layout and %dx scale for the next click",
+  async (scale) => {
+    const { page } = mcp.deps.manager.getTab(tab);
+    await mcp.ok("emulate", { tab, viewport: { width: 700, height: 520, scale } });
+    try {
+      await page.evaluate(() => {
+        document.body.innerHTML =
+          '<style>@media(max-width:800px){button{display:none}}</style><button onclick="this.textContent=42">Desktop</button>';
+      });
+      const { value, text } = await script(
+        `await page.setViewportSize({width:911,height:710});
+      const picture = await page.screenshot();
+      const button = page.locator('button');
+      await button.click({timeout:1000});
+      return [await button.innerText(), picture.readUInt32BE(16), page.viewportSize(), await page.evaluate(() => [innerWidth, devicePixelRatio])];`,
+      );
+      expect(value, text).toEqual(["42", 911 * scale, { width: 911, height: 710 }, [911, scale]]);
+    } finally {
+      await mcp.ok("emulate", { tab, reset: true });
+      await page.reload();
+    }
+  },
+);
+
+test("a device screenshot uses its own pixel ratio unless the script asks for CSS pixels", async () => {
+  await mcp.ok("emulate", { tab, device: "iPhone 15" });
+  try {
+    const { value, text } = await script(`await page.setViewportSize({ width: 410, height: 700 });
+      const device = await page.screenshot();
+      const css = await page.screenshot({ scale:"css" });
+      await page.reload();
+      return [device.readUInt32BE(16),css.readUInt32BE(16),await page.evaluate(() => [innerWidth, devicePixelRatio, navigator.maxTouchPoints])];`);
+    expect(value, text).toEqual([1230, 410, [410, 3, 5]]);
+  } finally {
+    await mcp.ok("emulate", { tab, reset: true });
+    await mcp.deps.manager.getTab(tab).page.reload();
+  }
+});
+
+test("a partial script media choice keeps the other emulated preferences", async () => {
+  await mcp.ok("emulate", { tab, color_scheme: "dark", reduced_motion: "reduce" });
+  try {
+    const { value, text } = await script(`await page.emulateMedia({ media: 'print' });
+      return page.evaluate(() => ['print', '(prefers-color-scheme: dark)', '(prefers-reduced-motion: reduce)'].map(query => matchMedia(query).matches));`);
+    expect(value, text).toEqual([true, true, true]);
+  } finally {
+    await mcp.ok("emulate", { tab, reset: true });
+  }
+});
+
+test("reset restores the viewport even before Chrome drops the detached session", async () => {
+  const { page } = mcp.deps.manager.getTab(tab);
+  const before = await metrics();
+  await mcp.ok("emulate", { tab, viewport: { width: 490, height: 550, scale: 2 } });
+  await script("await page.setViewportSize({ width:611,height:500 });");
+  const session = emulationSession(page);
+  if (!session) throw new Error("Missing emulation session");
+  const detach = spyOn(session, "detach").mockResolvedValue(undefined);
+  try {
+    await mcp.ok("emulate", { tab, reset: true });
+    expect(await metrics()).toEqual(before);
+  } finally {
+    detach.mockRestore();
+    await session.detach();
+  }
+});
+
+test("a script on an agents' tab also releases its own display settings", async () => {
+  const target = await mcp.deps.manager.openTab("stdio", "agents");
+  const read = () =>
+    target.page.evaluate(() => [innerWidth, innerHeight, matchMedia("print").matches]);
+  const before = await read();
+  try {
+    await mcp.ok("run_script", {
+      tab: target.id,
+      code: `await page.setViewportSize({width:607,height:403});await page.emulateMedia({media:'print'});`,
+    });
+    expect(await read()).toEqual(before);
+  } finally {
+    await mcp.deps.manager.closeTab(target.id);
+  }
 });
 
 const HANG = "() => { const end = Date.now() + 6000; while (Date.now() < end); }";

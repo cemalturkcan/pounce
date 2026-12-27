@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { CDPSession, Locator, Page } from "playwright-core";
 import { withDeadline, withTimeout, TIMED_OUT } from "../shared/async.ts";
 import { capture, pageZoom } from "../page/capture.ts";
-import { reapplyEmulatedViewport } from "../browser/emulate.ts";
+import { setDisplay } from "../browser/page-display.ts";
 import { pageSession } from "../browser/page-session.ts";
 import { messageOf, ToolError } from "../shared/errors.ts";
 import { imageSize } from "../ask/model-images.ts";
@@ -105,21 +105,9 @@ async function settle(page: Page) {
   );
 }
 
-async function restoreViewport(page: Page, session: CDPSession, before: Metrics) {
-  await withDeadline(session.send("Emulation.clearDeviceMetricsOverride"), 5000);
+async function restoreViewport(page: Page, captureId: symbol, before: Metrics) {
   if (page.isClosed()) return undefined;
-  const emulated = await withDeadline(reapplyEmulatedViewport(page), 5000);
-  const playwrightViewport = page.viewportSize();
-  if (emulated !== true && playwrightViewport) {
-    await withDeadline(
-      page.setViewportSize({
-        width: playwrightViewport.width + 1,
-        height: playwrightViewport.height,
-      }),
-      5000,
-    );
-    await withDeadline(page.setViewportSize(playwrightViewport), 5000);
-  }
+  await withDeadline(setDisplay(page, captureId), 5000);
   await settle(page);
   const after = await withDeadline(readMetrics(page), 5000);
   if (after === TIMED_OUT)
@@ -137,16 +125,19 @@ async function restoreViewport(page: Page, session: CDPSession, before: Metrics)
 async function screenshotWith(
   page: Page,
   session: CDPSession,
+  captureId: symbol,
   metrics: Metrics,
   mode: { locator?: Locator; fullPage: boolean },
 ) {
   const zoom = await bounded(pageZoom(session), "reading the zoom");
   await bounded(
-    session.send("Emulation.setDeviceMetricsOverride", {
-      width: Math.round(metrics.width * zoom),
-      height: Math.round(metrics.height * zoom),
-      deviceScaleFactor: metrics.deviceScaleFactor / zoom,
-      mobile: false,
+    setDisplay(page, captureId, {
+      viewport: {
+        width: Math.round(metrics.width * zoom),
+        height: Math.round(metrics.height * zoom),
+        deviceScaleFactor: metrics.deviceScaleFactor / zoom,
+        mobile: false,
+      },
     }),
     "setting the viewport",
   );
@@ -192,12 +183,13 @@ export async function captureAt(
 ) {
   const before = await readMetrics(page);
   const session = await bounded(pageSession(page), "opening a DevTools session");
+  const captureId = Symbol("capture");
   let png: Buffer | undefined;
   let restoreNote: string | undefined;
   try {
-    png = await screenshotWith(page, session, metrics, mode);
+    png = await screenshotWith(page, session, captureId, metrics, mode);
   } finally {
-    restoreNote = await restoreViewport(page, session, before);
+    restoreNote = await restoreViewport(page, captureId, before);
   }
   return { png, restoreNote };
 }

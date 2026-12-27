@@ -1,5 +1,5 @@
 import type { CDPSession, Frame } from "playwright-core";
-import { emulatedViewport, emulatesTouch } from "../browser/emulate.ts";
+import { emulatesTouch } from "../browser/emulate.ts";
 import type { ScreenTab, Tab } from "../browser/tab.ts";
 import { raceDialog } from "../browser/dialogs.ts";
 import { heldTab, trackPress } from "./holder.ts";
@@ -126,7 +126,7 @@ function pointer(
   action: Pointer | Extract<Action, { type: "wheel" }>,
   mask: number,
 ) {
-  const size = emulatedViewport(tab.page) ?? tab.page.viewportSize() ?? tab.screenSize;
+  const size = tab.page.viewportSize() ?? tab.screenSize;
   if (!size) throw new ScreenError("stale", "The page has no size.");
   const x = Math.min(action.x * size.width, size.width - 1);
   const y = Math.min(action.y * size.height, size.height - 1);

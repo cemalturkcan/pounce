@@ -430,6 +430,108 @@ test("the close picture of a page scrolled sideways shows what the owner saw", a
   expect(pixel(image, image.width / 2, image.height / 2)).toEqual(RED);
 });
 
+test.each([
+  [-800, RED],
+  [-400, BLUE],
+] as const)(
+  "a close picture follows a negative scroll of %i across the viewport",
+  async (offset, right) => {
+    const wide =
+      "<div style='width:1600px;height:600px;background:linear-gradient(90deg,red 50%,blue 50%)'></div>";
+    const content = page(wide).replace("<html>", `<html dir='rtl' data-turp-scroll='${offset} 0'>`);
+    const image = await draw(content, { part: "close", mark: { type: "point", x: 0.5, y: 0.5 } });
+    expect([pixel(image, 100, 100), pixel(image, image.width - 100, 100)]).toEqual([RED, right]);
+  },
+);
+
+const scrollPanel = `<div data-turp-scroll='0 600' style='overflow:auto;height:200px'>${panels}</div>`;
+const markedPanel =
+  "<div data-source='21' style='background:red;position:absolute;left:60px;top:40px;width:80px;height:40px'></div>";
+const offsetFrame = (body: string) =>
+  `<iframe sandbox style='position:absolute;left:100px;top:50px;border:4px solid;width:300px;height:300px' srcdoc="${body}"></iframe>`;
+
+test.each([
+  ["a closed shadow root", shadow("closed", scrollPanel)],
+  ["a frame", framed(scrollPanel)],
+  ["a nested shadow root", framed(shadow("closed", scrollPanel))],
+])("the picture restores scrolling in %s", async (_name, content) => {
+  expect(pixel(await draw(page(content)), 50, 50)).toEqual(RED);
+});
+
+test.each([
+  ["an open shadow root", shadow("open", markedPanel), { x: [55, 144], y: [35, 84] }],
+  ["a closed shadow root", shadow("closed", markedPanel), { x: [55, 144], y: [35, 84] }],
+  ["a frame", offsetFrame(markedPanel), { x: [159, 248], y: [89, 138] }],
+  [
+    "a shadow root in a frame",
+    offsetFrame(shadow("closed", markedPanel)),
+    { x: [159, 248], y: [89, 138] },
+  ],
+] satisfies [string, string, ReturnType<typeof boundsOf>][])(
+  "line marks in %s use picture coordinates",
+  async (_name, content, expected) => {
+    const image = await draw(page(content), { mark: { type: "lines", from: 21, to: 21 } });
+    expect(boundsOf(image, MARK)).toEqual(expected);
+  },
+);
+
+test("a line inside a scrolled shadow tree wins over the same line on its host", async () => {
+  const panel =
+    "<div style='position:relative;height:600px;overflow:auto' data-turp-scroll='0 600'><div style='height:1200px'></div><div data-source='21' style='position:absolute;left:60px;top:640px;width:80px;height:40px;background:red'></div></div>";
+  const host = shadow("closed", panel).replace("<section>", "<section data-source='21'>");
+  const image = await draw(page(host), { mark: { type: "lines", from: 21, to: 21 } });
+  expect(boundsOf(image, MARK)).toEqual({ x: [55, 144], y: [35, 84] });
+});
+
+test("a close picture follows a negative vertical scroll", async () => {
+  const tall =
+    "<div style='width:800px;height:1200px;background:linear-gradient(red 50%,blue 50%)'></div>";
+  const content = page(tall).replace(
+    "<html>",
+    "<html dir='rtl' style='writing-mode:vertical-rl' data-turp-scroll='0 -300'>",
+  );
+  const image = await draw(content, { part: "close", mark: { type: "point", x: 0.5, y: 0.5 } });
+  expect([pixel(image, 100, 100), pixel(image, 100, image.height - 100)]).toEqual([RED, BLUE]);
+});
+
+test("a close picture around a point in a closed shadow root shows its element", async () => {
+  const image = await draw(page(shadow("closed", block("red", 100, 100, 600, 40))), {
+    part: "close",
+    mark: { type: "point", x: 0.2, y: 0.2 },
+  });
+  expect(size(image).width).toEqual(1360);
+});
+
+test("an SVG can acquire its width through animation", async () => {
+  const image = await draw(
+    svg(
+      "height='600'",
+      "<animate attributeName='width' from='800' to='1000' dur='60s' fill='freeze'/>",
+    ),
+    { content: "svg", width: null, height: null },
+  );
+  expect(size(image)).toEqual({ width: 1000, height: 600 });
+});
+
+test("a scroll-driven animation ends at the end of its timeline", async () => {
+  const content =
+    turning("section", "animation:turn 60s both;animation-timeline:scroll()") +
+    "<p style='height:850px'></p>";
+  expect(pixel(await draw(page(content)), 50, 50)).toEqual(RED);
+});
+
+test.each([
+  ["width='800' height='600'", "width", "800", "1000"],
+  ["viewBox='0 0 800 600'", "viewBox", "0 0 800 600", "0 0 1000 600"],
+])("an SVG gets its size from its settled %s", async (attributes, name, from, to) => {
+  const content = svg(
+    attributes,
+    `<animate attributeName='${name}' from='${from}' to='${to}' dur='60s' fill='freeze'/>`,
+  );
+  const image = await draw(content, { content: "svg", width: null, height: null });
+  expect(size(image)).toEqual({ width: 1000, height: 600 });
+});
+
 test("the close picture of a scrolled part shows what the owner saw", async () => {
   const content = page(
     `<div data-turp-scroll='0 600' style='overflow:auto;height:600px'>${panels}</div>`,

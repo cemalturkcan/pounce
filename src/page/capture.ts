@@ -1,5 +1,6 @@
 import type { CDPSession, Locator, Page } from "playwright-core";
 import { emulationSession } from "../browser/emulate.ts";
+import { captureSession } from "../browser/page-display.ts";
 import { pageSession } from "../browser/page-session.ts";
 import { withTimeout } from "../shared/async.ts";
 import { ToolError } from "../shared/errors.ts";
@@ -93,7 +94,7 @@ async function captureWith(page: Page, session: CDPSession, options: CaptureOpti
     },
     captureBeyondViewport: beyond,
   };
-  const shot = await session.send(
+  const shot = await captureSession(page).send(
     "Page.captureScreenshot",
     options.format === "jpeg" && options.quality !== undefined
       ? { ...params, quality: options.quality }

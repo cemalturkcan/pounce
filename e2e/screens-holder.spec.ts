@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { z } from "zod";
 import { evaluateMain } from "../src/browser/evaluate.ts";
+import { agentsDone } from "../src/screens/holder.ts";
 import type { TurpMessage } from "../src/screens/messages.ts";
 import { sleep } from "../src/shared/async.ts";
 import { useMcpHarness } from "../tests/mcpHarness.ts";
@@ -312,6 +313,41 @@ test("the owner takes an account tab as it was before the script that was stoppe
   expect((await script).isError).toBe(true);
   peer.send({ kind: "close", tab, id: 2 });
   await peer.done(2);
+});
+
+test("a confirmed fit outlasts the script stopped at a dialog", async () => {
+  const { manager } = harness.deps;
+  const target = await manager.openTab("stdio", "owner");
+  const { id: tab, page } = target;
+  const peer = await connect();
+  const script = harness.call("run_script", {
+    tab,
+    code: `signal.addEventListener("abort", () => { const until = Date.now() + 150; while (Date.now() < until); });
+      page.on("dialog", () => undefined);
+      await page.setViewportSize({width:911, height:710});
+      await page.evaluate(() => alert("Wait")); await sleep(60_000);`,
+  });
+  const pending = await peer.next((message) => message.kind === "asks" && message.tab === tab);
+  if (pending.kind !== "asks") throw new Error("Missing dialog");
+  const { ask } = pending;
+  const hold = await takeTab(peer, tab, 1);
+  peer.send({
+    kind: "answer",
+    id: 2,
+    tab,
+    hold,
+    ask,
+    answer: { type: "dialog", accept: true, text: null },
+  });
+  await peer.done(2);
+  peer.send({ kind: "fit", id: 3, tab, hold, size: { width: 520, height: 400 } });
+  expect(await peer.done(3)).toMatchObject({ kind: "done", to: "fit" });
+  await script;
+  await agentsDone(target);
+  const fitted = await page.evaluate(() => [innerWidth, innerHeight]);
+  peer.send({ kind: "close", id: 4, tab });
+  await peer.done(4);
+  expect(fitted).toEqual([520, 400]);
 });
 
 test("jobs running and queued before take do not resume on give", async () => {

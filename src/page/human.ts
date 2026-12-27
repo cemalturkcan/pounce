@@ -1,6 +1,5 @@
 import type { Locator, Page } from "playwright-core";
 import type { Point, PointerState, Tab } from "../browser/tab.ts";
-import { emulatedViewport } from "../browser/emulate.ts";
 import { inSequence, repeatUntil, sleep, TIMED_OUT, withDeadline } from "../shared/async.ts";
 import { pageBound } from "./bound.ts";
 import { isTimeout } from "./page.ts";
@@ -162,7 +161,7 @@ const pause = async (ms: number) => {
 };
 
 export function viewportOf(page: Page): Promise<Viewport> {
-  const size = emulatedViewport(page) ?? page.viewportSize();
+  const size = page.viewportSize();
   if (size) return Promise.resolve(size);
   return pageBound(
     page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight })),

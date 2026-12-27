@@ -1,9 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { type BrowserContext, type CDPSession, devices, type Page } from "playwright-core";
 import { z } from "zod";
-import { withDeadline } from "../shared/async.ts";
 import { ToolError } from "../shared/errors.ts";
-import { DRAW_WAIT_MS } from "./manager.ts";
+import { EMULATE, type Media, type Metrics, setDisplay } from "./page-display.ts";
 import type { ProfileSettings } from "./profile-settings.ts";
 
 declare global {
@@ -300,18 +299,11 @@ async function realUserAgent(page: Page, session: CDPSession): Promise<RealUserA
   return real;
 }
 
-type Metrics = Size & {
-  deviceScaleFactor: number;
-  mobile: boolean;
-  screenWidth?: number;
-  screenHeight?: number;
-};
-
 type EmulationState = {
   real: RealUserAgent;
   session: CDPSession;
   settings: Map<string, string>;
-  media: Map<string, string>;
+  media: Media;
   offline: boolean;
   network: keyof typeof NETWORK_PRESETS | "none";
   userAgent?: string;
@@ -319,7 +311,6 @@ type EmulationState = {
   device?: { name: string; identity: Identity; touch: boolean };
   metrics?: Metrics;
   touch: boolean;
-  size?: Size;
   sizeBefore?: Size;
   hidingHints?: string;
   grantHolder: string;
@@ -346,17 +337,6 @@ async function watchLoads(page: Page) {
   await watcher.send("Page.enable");
 }
 
-async function repaint(session: CDPSession) {
-  await withDeadline(
-    session.send("Page.captureScreenshot", {
-      format: "jpeg",
-      quality: 1,
-      clip: { x: 0, y: 0, width: 1, height: 1, scale: 1 },
-    }),
-    DRAW_WAIT_MS,
-  ).catch(() => undefined);
-}
-
 function reloadNote(page: Page, state: EmulationState) {
   const now = presentedAs(state);
   const before = loadedAs.get(page) ?? THIS_BROWSER;
@@ -377,7 +357,7 @@ async function stateFor(page: Page, profile: ProfileSettings) {
     real,
     session,
     settings: new Map(),
-    media: new Map(),
+    media: {},
     offline: false,
     network: "none",
     touch: false,
@@ -450,33 +430,13 @@ async function applyUserAgent(state: EmulationState) {
   });
 }
 
-async function applyMetrics(state: EmulationState) {
-  if (state.metrics) await state.session.send("Emulation.setDeviceMetricsOverride", state.metrics);
-  else await state.session.send("Emulation.clearDeviceMetricsOverride");
-  await state.session.send("Emulation.setTouchEmulationEnabled", {
-    enabled: state.touch,
-    maxTouchPoints: state.touch ? 5 : undefined,
-  });
-}
-
-async function applyMedia({ session, media }: EmulationState) {
-  await session.send("Emulation.setEmulatedMedia", {
-    features: [...media].map(([name, value]) => ({ name, value })),
-  });
-}
-
-export async function reapplyEmulatedMedia(page: Page) {
-  const state = states.get(page);
-  if (state?.media.size) await applyMedia(state);
-}
-
 function describeViewport(state: EmulationState) {
-  const { metrics, size } = state;
-  if (metrics) {
-    const mode = [metrics.mobile ? "mobile" : "", state.touch ? "touch" : ""].filter(Boolean);
-    return `${metrics.width}x${metrics.height} @${metrics.deviceScaleFactor}x${mode.length ? ` ${mode.join("+")}` : ""}`;
-  }
-  return size ? `${size.width}x${size.height}` : undefined;
+  const { metrics } = state;
+  if (!metrics) return undefined;
+  if (!state.device && !metrics.mobile && metrics.deviceScaleFactor === 1)
+    return `${metrics.width}x${metrics.height}`;
+  const mode = [metrics.mobile ? "mobile" : "", state.touch ? "touch" : ""].filter(Boolean);
+  return `${metrics.width}x${metrics.height} @${metrics.deviceScaleFactor}x${mode.length ? ` ${mode.join("+")}` : ""}`;
 }
 
 function noteViewport(state: EmulationState) {
@@ -516,33 +476,16 @@ async function applyDevice(state: EmulationState, device: Device | "") {
       `${device.name} (${system} user agent, ${identity.metadata ? "with matching client hints" : "no client hints"})`,
     );
   }
-  await applyMetrics(state);
   await applyUserAgent(state);
   noteViewport(state);
 }
 
-async function applyViewport(
-  page: Page,
-  state: EmulationState,
-  viewport: NonNullable<EmulateInput["viewport"]>,
-) {
+function applyViewport(state: EmulationState, viewport: NonNullable<EmulateInput["viewport"]>) {
   const mobile = viewport.mobile ?? state.metrics?.mobile ?? false;
   const deviceScaleFactor = viewport.scale ?? state.metrics?.deviceScaleFactor ?? 1;
   const { width, height } = viewport;
-  if (state.device || mobile || deviceScaleFactor !== 1) {
-    state.metrics = { width, height, deviceScaleFactor, mobile };
-    state.touch = state.device?.touch ?? mobile;
-    await applyMetrics(state);
-  } else {
-    if (state.metrics) {
-      state.metrics = undefined;
-      state.touch = false;
-      await applyMetrics(state);
-    }
-    state.sizeBefore ??= await windowSize(page);
-    await page.setViewportSize({ width, height });
-    state.size = { width, height };
-  }
+  state.metrics = { width, height, deviceScaleFactor, mobile };
+  state.touch = state.device?.touch ?? mobile;
   noteViewport(state);
 }
 
@@ -550,25 +493,26 @@ export async function emulate(page: Page, input: EmulateInput, profile: ProfileS
   const state = await stateFor(page, profile);
   const { session, settings } = state;
 
+  if (input.device !== undefined || input.viewport) state.sizeBefore ??= await windowSize(page);
   if (input.device !== undefined) await applyDevice(state, input.device);
-  if (input.viewport) await applyViewport(page, state, input.viewport);
-  if (input.colorScheme || input.reducedMotion) {
-    if (input.colorScheme)
-      state.media.set(
-        "prefers-color-scheme",
-        input.colorScheme === "none" ? "" : input.colorScheme,
-      );
-    if (input.reducedMotion)
-      state.media.set(
-        "prefers-reduced-motion",
-        input.reducedMotion === "none" ? "" : input.reducedMotion,
-      );
-    await applyMedia(state);
-    for (const [name, value] of state.media) {
-      if (value) settings.set(name, value);
-      else settings.delete(name);
-    }
+  if (input.viewport) applyViewport(state, input.viewport);
+  if (input.colorScheme) {
+    state.media.colorScheme = input.colorScheme === "none" ? null : input.colorScheme;
+    if (state.media.colorScheme) settings.set("prefers-color-scheme", state.media.colorScheme);
+    else settings.delete("prefers-color-scheme");
   }
+  if (input.reducedMotion) {
+    state.media.reducedMotion = input.reducedMotion === "none" ? null : input.reducedMotion;
+    if (state.media.reducedMotion)
+      settings.set("prefers-reduced-motion", state.media.reducedMotion);
+    else settings.delete("prefers-reduced-motion");
+  }
+  if (input.device !== undefined || input.viewport || input.colorScheme || input.reducedMotion)
+    await setDisplay(page, EMULATE, {
+      viewport: state.metrics,
+      touch: state.touch,
+      media: state.media,
+    });
   if (input.geolocation) {
     const origin = new URL(page.url()).origin;
     if (origin !== "null")
@@ -607,8 +551,6 @@ export async function emulate(page: Page, input: EmulateInput, profile: ProfileS
     if (state.network !== "none") settings.set("network", state.network);
     else settings.delete("network");
   }
-  if (input.device !== undefined || input.viewport || input.colorScheme || input.reducedMotion)
-    await repaint(session);
   return { settings, reload: reloadNote(page, state) };
 }
 
@@ -622,67 +564,13 @@ export async function resetEmulation(page: Page, profile: ProfileSettings) {
       .send("Emulation.setUserAgentOverride", { userAgent: "" })
       .catch(() => undefined);
   await hideClientHints(state, false).catch(() => undefined);
+  await setDisplay(page, EMULATE);
   await state.session.detach().catch(() => undefined);
-  if (state.sizeBefore) await page.setViewportSize(state.sizeBefore);
   await profile.release(page.context(), state.grantHolder);
   return { cleared, size: state.sizeBefore };
 }
 
-const fits = new WeakMap<Page, { size: Size; session: CDPSession }>();
-
-function shownMetrics(page: Page) {
-  const state = states.get(page);
-  const fit = fits.get(page);
-  if (!fit) return state?.metrics && { session: state.session, metrics: state.metrics };
-  const { deviceScaleFactor = 0, mobile = false } = state?.metrics ?? {};
-  return { session: fit.session, metrics: { ...fit.size, deviceScaleFactor, mobile } };
-}
-
-async function takeViewport(page: Page) {
-  const size = page.viewportSize();
-  if (!size) return;
-  await page.setViewportSize({ width: size.width + 1, height: size.height });
-  await page.setViewportSize(size);
-}
-
-export async function fitPage(page: Page, tabSession: CDPSession, size: Size | null) {
-  const state = states.get(page);
-  const session = state?.metrics ? state.session : tabSession;
-  if (size) {
-    fits.set(page, { size, session });
-    const shown = shownMetrics(page);
-    if (shown) await session.send("Emulation.setDeviceMetricsOverride", shown.metrics);
-    return;
-  }
-  if (!fits.delete(page)) return;
-  if (state?.metrics) await applyMetrics(state);
-  else {
-    await session.send("Emulation.clearDeviceMetricsOverride");
-    if (!fits.has(page)) await takeViewport(page);
-  }
-  await repaint(session);
-}
-
 export const emulationSession = (page: Page) => states.get(page)?.session;
-
-export function emulatedViewport(page: Page): Size | undefined {
-  const fitted = fits.get(page);
-  if (fitted) return fitted.size;
-  const metrics = states.get(page)?.metrics;
-  return metrics && { width: metrics.width, height: metrics.height };
-}
-
-export async function reapplyEmulatedViewport(page: Page) {
-  const shown = shownMetrics(page);
-  if (!shown) return false;
-  const { session, metrics } = shown;
-  await session.send("Emulation.setDeviceMetricsOverride", {
-    ...metrics,
-    width: metrics.width + 1,
-  });
-  await session.send("Emulation.setDeviceMetricsOverride", metrics);
-  return true;
-}
 
 export function describeEmulation(settings: Map<string, string>) {
   if (settings.size === 0) return "No emulation is active on this tab.";
