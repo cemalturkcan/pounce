@@ -69,7 +69,14 @@ export const arrivingDownloads = ({ dataDir }: Pick<Config, "dataDir">) =>
   path.join(dataDir, "downloads");
 
 type DownloadMessage = Extract<ServerMessage, { kind: "download" }>;
-type Arrival = { guid: string; url: string; name: string; received: number; size: number | null };
+type Arrival = {
+  guid: string;
+  url: string;
+  name: string;
+  tab?: Tab;
+  received: number;
+  size: number | null;
+};
 type Entry = {
   message: DownloadMessage;
   tab: Tab;
@@ -114,10 +121,15 @@ export class Downloads {
     return this.entries.get(id);
   }
 
-  arriving({ guid, url, suggestedFilename }: Record<"guid" | "url" | "suggestedFilename", string>) {
-    const arrival = { guid, url, name: suggestedFilename, received: 0, size: null };
+  async arriving(
+    { guid, url, suggestedFilename }: Record<"guid" | "url" | "suggestedFilename", string>,
+    from: Promise<Tab | undefined>,
+  ) {
+    const arrival: Arrival = { guid, url, name: suggestedFilename, received: 0, size: null };
     pushBounded(this.arrivals, arrival, ARRIVALS);
-    for (const entry of this.entries.values()) if (this.match(entry)) return;
+    arrival.tab = await from.catch(() => undefined);
+    if (!arrival.tab) this.retire(arrival);
+    for (const entry of this.entries.values()) this.match(entry);
   }
 
   arrived(progress: { guid: string; receivedBytes: number; totalBytes: number; state: string }) {
@@ -132,7 +144,8 @@ export class Downloads {
   }
 
   private retire(arrival: Arrival) {
-    this.arrivals.splice(this.arrivals.indexOf(arrival), 1);
+    const index = this.arrivals.indexOf(arrival);
+    if (index !== -1) this.arrivals.splice(index, 1);
   }
 
   begin(tab: Tab, download: Download, saving: Promise<string>) {
@@ -196,14 +209,17 @@ export class Downloads {
 
   private match(entry: Entry) {
     const { download } = entry;
-    if (!download || entry.arrival || entry.message.state !== "running") return false;
-    entry.arrival = this.arrivals.find(
-      (arrival) => arrival.url === download.url() && arrival.name === download.suggestedFilename(),
+    if (!download || entry.arrival || entry.message.state !== "running") return;
+    const arrival = this.arrivals.find(
+      ({ url, name, tab }) =>
+        url === download.url() &&
+        name === download.suggestedFilename() &&
+        (!tab || tab === entry.tab),
     );
-    if (!entry.arrival) return false;
-    this.retire(entry.arrival);
+    if (!arrival?.tab) return;
+    entry.arrival = arrival;
+    this.retire(arrival);
     this.advance(entry);
-    return true;
   }
 
   private advance(entry: Entry) {

@@ -273,7 +273,11 @@ the address names it. A text holds when the page shows it, in a frame too. What 
 comes once, and the question is forgotten with it. `expect` for a secret tab is `secret`.
 
 - **Filled:** Each value named after `?` has to be there; others may stand beside it, in any order. What follows `#` counts only
-  when it is named too. A text is found whatever its case, and not while a part of it is hidden or fully transparent. What is no address is `invalid`.
+  when it is named too. What is no address is `invalid`.
+- **Filled:** A text is found whatever its case, where one element of the page holds it whole. It counts once the browser draws all
+  its words: not while one is hidden, fully transparent, without size or cut off by a closed panel, nor while the frame around
+  them is. What only has to be scrolled to is shown. In a list it is the choice that counts, in a text field what stands in it.
+  pounce looks about three times a second, and less often at a page so large that a look takes long.
 - **Filled:** `expect` does not wait behind a `take` of its tab. For a question that is expected already the new one replaces the
   old. `happened` goes to the connection that asked, whoever has the tab, and never comes after the `done` of `forget`. An
   expectation ends with its tab, without a word.
@@ -339,7 +343,9 @@ tab that cannot be closed stays shut.
 
 - **Filled:** After the `download` messages of a new connection comes an `asks` for each question that is still open. A
   question ends with its document, its frame, its field and its tab too, and with the use of another field. The field of a
-  `file` has ended when it is disabled or taken off the page; one that never stood in the page stays.
+  `file` has ended when it is disabled or taken off the page; one that was not in the page when the owner clicked or pressed
+  the key stays, because many pages make one for that moment alone. Reaching another field with Tab counts as its use, and
+  so does any key in it.
 - **Filled:** An answer of another `type`, a date outside of `min` and `max`, an option that is disabled or not there, two
   options or files where one is asked for, and a path that is not absolute are `invalid`; the question stays open.
 - **Filled:** No picker of the browser opens in a tab that is shown, not for the agents either; they set a field with `fill`.
@@ -367,7 +373,8 @@ tab that cannot be closed stays shut.
 | Turp   | `collect_download` | `download`: Turp has taken the file away, or does not want it, and pounce forgets it. One on its way is ended   |
 
 - `state` is `running`, `complete`, `broken` or `cancelled`. It is told with each change of the state, and while it runs at most
-  once a second. `size` is `null` while the site does not say it.
+  once a second. `size` is `null` while the site does not say it, and `received` stays 0 when pounce cannot tell which
+  transfer is the one of the tab.
 - `path` is there only when it is `complete`. The file is Turp's then, to move away.
 - `held` and `secret` say how the tab was when the download began, because the tab can be gone.
 - One that is on its way when its tab closes is `broken`, without a file.

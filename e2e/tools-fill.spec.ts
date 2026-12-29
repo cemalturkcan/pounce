@@ -603,31 +603,54 @@ describe("waits", () => {
     });
   });
 
-  test("wait_for and handoff do not take a text with a hidden part for shown", async () => {
+  test("wait_for text finds the text of a field of several lines", async () => {
     await onPage("/wait", async (tab) => {
       await ok("evaluate", {
         tab,
         expression:
-          "document.body.insertAdjacentHTML('beforeend', '<p>Signed <span hidden>in</span></p>'), 1",
+          "document.body.insertAdjacentHTML('beforeend', '<textarea readonly>Signed in</textarea>'), 1",
       });
-      const text = "Signed in";
-      expect(await failure("wait_for", { tab, text, timeout_ms: 1000 })).toMatch(
-        /did not become visible/,
+      expect(await ok("wait_for", { tab, text: "Signed in", timeout_ms: 1000 })).toMatch(
+        /is visible/,
       );
-      const handed = { tab, message: "Sign in", until_text: text, timeout_ms: 5000 };
-      expect(await failure("handoff", handed)).toMatch(/has not completed the step/);
     });
   });
 
-  test("handoff until_gone holds once a part of the text is hidden", async () => {
+  test("handoff until_gone waits for the text of a field of several lines to go", async () => {
     await onPage("/wait", async (tab) => {
       await ok("evaluate", {
         tab,
         expression:
-          "document.getElementById('prompt').innerHTML = 'Verify you <span hidden>are human</span>', 1",
+          "document.getElementById('prompt').innerHTML = '<textarea readonly>Verify you are human</textarea>', setTimeout(() => document.getElementById('prompt').remove(), 800), 1",
       });
       const handed = { tab, message: "Solve", until_gone: "Verify you are human" };
-      expect(await ok("handoff", { ...handed, timeout_ms: 5000 })).toMatch(/completed the step/);
+      await ok("handoff", { ...handed, timeout_ms: 5000 });
+      expect(await valueOf(tab, "String(document.getElementById('prompt') === null)")).toBe("true");
+    });
+  });
+
+  test("a handoff the client calls off looks at the page no more", async () => {
+    await onPage("/wait", async (tab) => {
+      const { page } = mcp.deps.manager.getTab(tab);
+      await page.evaluate(() => {
+        document.body.insertAdjacentHTML("beforeend", "<p><b>Sample</b> row</p>".repeat(25_000));
+      });
+      const session = await page.context().newCDPSession(page);
+      await session.send("Performance.enable");
+      const worked = async () => {
+        const { metrics } = await session.send("Performance.getMetrics");
+        return metrics.find(({ name }) => name === "TaskDuration")?.value ?? 0;
+      };
+      const stop = new AbortController();
+      const handed = { tab, message: "Sign in", until_text: "Signed in", timeout_ms: 20_000 };
+      const waiting = mcp.call("handoff", handed, { signal: stop.signal });
+      await Bun.sleep(700);
+      stop.abort();
+      await expect(waiting).rejects.toThrow();
+      await Bun.sleep(1000);
+      const before = await worked();
+      await Bun.sleep(2000);
+      expect((await worked()) - before).toBeLessThan(0.1);
     });
   });
 

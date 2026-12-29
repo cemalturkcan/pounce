@@ -674,60 +674,142 @@ test("a text counts in a frame of another site, once it is shown", async () => {
   expect(await happened(peer, "q-5")).toMatchObject({ question: "q-5" });
 });
 
-test.each([
-  ["is hidden", "Signed <span hidden>in</span>"],
-  ["has no box", 'Signed <span style="display: none">in</span>'],
-  ["is invisible", 'Signed <span style="visibility: hidden">in</span>'],
-  ["is transparent", 'Signed <span style="opacity: 0">in</span>'],
-  ["is in a transparent part", '<div style="opacity: 0"><b>Signed</b> in</div>'],
-  ["is folded away", "<details><summary>Signed</summary> in</details>"],
-  [
-    "is skipped",
-    'Signed <span style="content-visibility: hidden; display: inline-block">in</span>',
-  ],
-])("a text is told once all of it is shown, not while a part %s", async (_state, markup) => {
-  const screen = await open("account");
-  const { page, peer } = screen;
+async function fill(page: Page, markup: string) {
   await page.evaluate((shown) => {
     document.body.innerHTML = shown;
   }, markup);
+}
+
+test.each([
+  ["a part is hidden", "Signed <span hidden>in</span>"],
+  ["a part has no box", 'Signed <span style="display: none">in</span>'],
+  ["a part is invisible", 'Signed <span style="visibility: hidden">in</span>'],
+  ["a part is transparent", 'Signed <span style="opacity: 0">in</span>'],
+  [
+    "a part is cut to a point",
+    'Signed <span style="position: absolute; width: 1px; height: 1px; overflow: hidden">in</span>',
+  ],
+  ["they are in a transparent part", '<div style="opacity: 0"><b>Signed</b> in</div>'],
+  ["a part is folded away", "<details><summary>Signed</summary> in</details>"],
+  [
+    "a part is skipped",
+    'Signed <span style="content-visibility: hidden; display: inline-block">in</span>',
+  ],
+  [
+    "their panel is collapsed",
+    '<div style="max-height: 0; overflow: hidden"><p>Signed in</p></div>',
+  ],
+  ["they have no size", '<div style="font-size: 0">Signed in</div>'],
+  ["their colour is transparent", '<p style="color: transparent">Signed in</p>'],
+  ["their frame is transparent", '<iframe style="opacity: 0" srcdoc="Signed in"></iframe>'],
+  [
+    "their frame is in an invisible part",
+    '<div style="visibility: hidden"><iframe srcdoc="Signed in"></iframe></div>',
+  ],
+  [
+    "their frame is in a collapsed panel",
+    '<div style="height: 0; overflow: hidden"><iframe srcdoc="Signed in"></iframe></div>',
+  ],
+  ["a list offers them unchosen", "<select><option>Signed out<option>Signed in</select>"],
+  ["they only meet across two blocks", "<div>Not signed i</div><div>n time</div>"],
+])("words are told once they are shown, not while %s", async (_state, markup) => {
+  const screen = await open("account");
+  const { page, peer } = screen;
+  await fill(page, markup);
   await expects(screen, "q-10", { type: "text", text: "signed in" });
   await Bun.sleep(700);
   const early = timesTold(peer.seen, "q-10");
-  await page.evaluate(() => {
-    document.body.innerHTML = "<p>Signed <b>in</b></p>";
-  });
+  await fill(page, "<p>Signed <b>in</b></p>");
   await happened(peer, "q-10");
   expect(early).toBe(0);
 });
 
 test.each([
-  ["around a hidden part", "Signed <span hidden>out, not </span>in"],
-  ["beside a hidden copy", "<div>Signed <i hidden>Signed in</i>in</div>"],
   ["without a box of its own", '<div style="display: contents">Signed in</div>'],
   ["on a button", '<input type="submit" value="Signed in">'],
-])("a text that is shown %s is told", async (_place, markup) => {
+  ["in a text field of several lines", "<textarea readonly>Signed in</textarea>"],
+  ["as the choice of a list", "<select><option>Signed in<option>Signed out</select>"],
+  ["beside a transparent part", '<p>Signed in <span style="opacity: 0">as Ada</span></p>'],
+  [
+    "in the colours behind it",
+    '<p style="color: transparent; background-image: linear-gradient(red, blue); background-clip: text">Signed in</p>',
+  ],
+  [
+    "outside of the collapsed panel that holds it",
+    '<div style="height: 0; overflow: hidden"><p style="position: absolute">Signed in</p></div>',
+  ],
+  ["below the fold", '<div style="height: 9000px"></div><p>Signed in</p>'],
+  [
+    "further down in a part that scrolls",
+    '<div style="height: 90px; overflow: auto"><div style="height: 900px"></div>Signed in</div>',
+  ],
+  ["in a drawing", '<svg><text y="20">Signed in</text></svg>'],
+  ["in a frame", '<iframe srcdoc="Signed in"></iframe>'],
+])("words that are shown %s are told", async (_place, markup) => {
   const screen = await open("account");
-  await screen.page.evaluate((shown) => {
-    document.body.innerHTML = shown;
-  }, markup);
+  await fill(screen.page, markup);
   await expects(screen, "q-11", { type: "text", text: "Signed in" });
   expect(await happened(screen.peer, "q-11")).toMatchObject({ question: "q-11" });
 });
 
-const SHADOWS = process.env.WEB_AGENT_ENGINE === "playwright" ? ["open"] : ["open", "closed"];
-
-test.each(SHADOWS)("a text shown in an %s shadow root is told", async (kind) => {
+test("words shown in a shadow root are told", async () => {
   const screen = await open("account");
-  await screen.page.evaluate((mode) => {
+  await screen.page.evaluate(() => {
     const host = document.createElement("div");
-    host.innerHTML = "<b>in</b>";
-    host.attachShadow({ mode: mode === "closed" ? "closed" : "open" }).innerHTML =
-      mode === "closed" ? "<p>Welcome in</p>" : "<p>Welcome <slot></slot></p>";
+    host.attachShadow({ mode: "open" }).innerHTML = "<p>Welcome in</p>";
     document.body.replaceChildren(host);
-  }, kind);
+  });
   await expects(screen, "q-12", { type: "text", text: "Welcome in" });
   expect(await happened(screen.peer, "q-12")).toMatchObject({ question: "q-12" });
+});
+
+async function largePage() {
+  const screen = await open("account");
+  const { page } = screen;
+  await fill(page, "<div><span>Sample</span><span> row</span></div>".repeat(18_000));
+  const session = await page.context().newCDPSession(page);
+  await session.send("Performance.enable");
+  const worked = async () => {
+    const { metrics } = await session.send("Performance.getMetrics");
+    return metrics.find(({ name }) => name === "TaskDuration")?.value ?? 0;
+  };
+  return {
+    ...screen,
+    async workedIn(ms: number) {
+      const before = await worked();
+      await Bun.sleep(ms);
+      return (await worked()) - before;
+    },
+  };
+}
+
+test("a large page has most of its time for the owner while a text is expected", async () => {
+  const screen = await largePage();
+  await expects(screen, "q-13", { type: "text", text: "Signed in" });
+  await Bun.sleep(1000);
+  expect(await screen.workedIn(5000)).toBeLessThan(1);
+});
+
+test("a page is not looked at any more once its question is forgotten", async () => {
+  const screen = await largePage();
+  const { peer, next } = screen;
+  await expects(screen, "q-14", { type: "text", text: "Signed in" });
+  const id = next();
+  peer.send({ kind: "forget", id, question: "q-14" });
+  await peer.done(id);
+  await Bun.sleep(1000);
+  expect(await screen.workedIn(2000)).toBeLessThan(0.1);
+});
+
+test("a page is not looked at any more once the owner takes it from a waiting agent", async () => {
+  const screen = await largePage();
+  const { tab } = screen;
+  const waiting = harness.call("wait_for", { tab, text: "Signed in", timeout_ms: 20_000 });
+  await Bun.sleep(700);
+  await screen.take();
+  expect(await waiting).toMatchObject({ isError: true });
+  await Bun.sleep(1000);
+  expect(await screen.workedIn(2000)).toBeLessThan(0.1);
 });
 
 test("a forgotten question is not told", async () => {

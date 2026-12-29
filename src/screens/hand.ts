@@ -1,6 +1,5 @@
 import type { Frame } from "playwright-core";
 import type { Tab } from "../browser/tab.ts";
-import { showsText } from "../page/shown-text.ts";
 import {
   ScreenError,
   type Answer,
@@ -8,10 +7,12 @@ import {
   type ScreenContext,
   type Send,
 } from "./request.ts";
+import { showsWords } from "./shown-words.ts";
 
 type Expect = RequestOf<"expect">;
 
 const LOOK_MS = 300;
+const REST_PER_LOOK = 9;
 const connections = new WeakMap<AbortSignal, Map<string, Expected>>();
 
 const pathOf = (url: URL) => url.pathname.replace(/\/+$/, "");
@@ -34,6 +35,7 @@ class Expected {
   private readonly over: () => void;
   private readonly holds: (frame: Frame) => boolean | Promise<boolean>;
   private readonly looking = new Set<Frame>();
+  private readonly restsUntil = new WeakMap<Frame, number>();
   private readonly timer: NodeJS.Timeout;
 
   constructor(tab: Tab, { question, when }: Expect, send: Send, over: () => void) {
@@ -45,8 +47,8 @@ class Expected {
       const wanted = URL.parse(when.address);
       if (!wanted) throw new ScreenError("invalid", "This is no address.");
       this.holds = (frame) => frame === tab.page.mainFrame() && addressHolds(wanted, frame.url());
-    } else this.holds = (frame) => showsText(frame, when.text);
-    tab.page.on("framenavigated", this.look);
+    } else this.holds = (frame) => showsWords(frame, when.text);
+    tab.page.on("framenavigated", this.lookAnew);
     tab.page.once("close", this.end);
     this.timer = setInterval(() => {
       for (const frame of tab.page.frames()) this.look(frame);
@@ -56,16 +58,26 @@ class Expected {
     });
   }
 
-  private readonly look = (frame: Frame) => {
-    if (this.looking.has(frame)) return;
+  private readonly lookAnew = (frame: Frame) => {
+    this.restsUntil.delete(frame);
+    this.look(frame);
+  };
+
+  private look(frame: Frame) {
+    const startedAt = performance.now();
+    if (this.looking.has(frame) || startedAt < (this.restsUntil.get(frame) ?? 0)) return;
     this.looking.add(frame);
     void Promise.resolve(this.holds(frame))
       .then((holds) => {
         if (holds) this.tell();
       })
       .catch(() => undefined)
-      .finally(() => this.looking.delete(frame));
-  };
+      .finally(() => {
+        const endedAt = performance.now();
+        this.restsUntil.set(frame, endedAt + (endedAt - startedAt) * REST_PER_LOOK);
+        this.looking.delete(frame);
+      });
+  }
 
   private tell() {
     if (this.tab.page.isClosed() || !this.end()) return;
@@ -79,7 +91,7 @@ class Expected {
     if (this.ended) return false;
     this.ended = true;
     clearInterval(this.timer);
-    this.tab.page.off("framenavigated", this.look);
+    this.tab.page.off("framenavigated", this.lookAnew);
     this.tab.page.off("close", this.end);
     this.over();
     return true;

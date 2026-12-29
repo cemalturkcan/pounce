@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { encodeMessage, type ServerMessage } from "../src/screens/messages.ts";
+import { repeatUntil } from "../src/shared/async.ts";
 import { startMcpHarness, useMcpHarness } from "../tests/mcpHarness.ts";
 import { connectPeer, type Peer, serveScreens, takeTab } from "./screens-peer.ts";
 
@@ -80,16 +81,17 @@ beforeAll(async () => {
         return new Response("quick bytes", { headers: attachment("quick.bin") });
       if (pathname === "/slow") {
         const { promise } = release;
+        const bytes = request.headers.get("cookie")?.includes("big") ? 16_384 : 4096;
         return new Response(
           new ReadableStream({
             async start(controller) {
-              controller.enqueue(new Uint8Array(4096));
+              controller.enqueue(new Uint8Array(bytes));
               await promise;
-              controller.enqueue(new Uint8Array(4096));
+              controller.enqueue(new Uint8Array(bytes));
               controller.close();
             },
           }),
-          { headers: attachment("slow.bin") },
+          { headers: { ...attachment("slow.bin"), "cache-control": "no-store" } },
         );
       }
       if (pathname === "/to-app")
@@ -121,6 +123,24 @@ async function open(route = "") {
   const said = (text: string) =>
     page.waitForFunction((wanted) => document.getElementById("out")?.textContent === wanted, text);
   return { target, page, tab, peer, said, take: (id = 1) => takeTab(peer, tab, id) };
+}
+
+async function framed() {
+  const opened = await open("framed");
+  const { page } = opened;
+  const frame = page.frameLocator("iframe");
+  const body = frame.locator("body");
+  await body.evaluate((element) =>
+    addEventListener("mousemove", () => element.setAttribute("data-reached", ""), { once: true }),
+  );
+  await repeatUntil(
+    async () => {
+      await page.mouse.move(300 + Math.random() * 100, 300);
+      return (await body.getAttribute("data-reached")) === null ? undefined : true;
+    },
+    { delayMs: () => 50, giveUp: () => false },
+  );
+  return { ...opened, frame };
 }
 
 type Asks = Extract<ServerMessage, { kind: "asks" }>;
@@ -399,13 +419,13 @@ test("a file question ends with the use of another field", async () => {
 });
 
 test("a file question ends with the use of a field in another frame", async () => {
-  const { page, tab, peer } = await open("framed");
+  const { page, tab, peer, frame } = await framed();
   await page.evaluate(() => {
     document.body.insertAdjacentHTML("afterbegin", '<input id="outside" type="file">');
   });
   await page.click("#outside");
   const { ask } = await asked(peer, tab, "file");
-  await page.frameLocator("iframe").locator("#date").click();
+  await frame.locator("#date").click();
   expect(await over(peer, ask)).toEqual({ kind: "asked", tab, ask });
 });
 
@@ -454,6 +474,84 @@ test("a file question of a field that never stood in the page takes its file", a
   peer.send({ kind: "answer", id: 2, tab, hold, ask, answer: { type: "file", paths: [file] } });
   expect(await peer.done(2)).toMatchObject({ kind: "done" });
   await said("free.txt");
+});
+
+test("a file question is not asked for a field that its own click replaced", async () => {
+  const { page, tab, peer } = await open();
+  await page.evaluate(() => {
+    const button = Object.assign(document.createElement("button"), { id: "swap" });
+    button.addEventListener("click", () => {
+      const field = document.getElementById("file");
+      field?.click();
+      field?.replaceWith(field.cloneNode());
+    });
+    document.body.append(button);
+  });
+  await page.click("#swap");
+  await Bun.sleep(500);
+  await page.click("#files");
+  expect((await asked(peer, tab, "file")).asks).toMatchObject({ multiple: true });
+});
+
+test("a field that stands in the page only for its own click takes its file", async () => {
+  const { page, tab, peer, take, said } = await open();
+  const hold = await take();
+  await page.evaluate(() => {
+    const button = Object.assign(document.createElement("button"), { id: "attach" });
+    button.addEventListener("click", () => {
+      const field = Object.assign(document.createElement("input"), { type: "file" });
+      field.addEventListener("change", () => {
+        const out = document.getElementById("out");
+        if (out) out.textContent = field.files?.[0]?.name ?? "";
+      });
+      document.body.append(field);
+      field.click();
+      field.remove();
+    });
+    document.body.append(button);
+  });
+  await page.click("#attach");
+  const { ask } = await asked(peer, tab, "file");
+  await Bun.sleep(500);
+  const file = path.join(harness.workDir, "brief.txt");
+  await writeFile(file, "brief");
+  peer.send({ kind: "answer", id: 2, tab, hold, ask, answer: { type: "file", paths: [file] } });
+  expect(await peer.done(2)).toMatchObject({ kind: "done" });
+  await said("brief.txt");
+});
+
+test("a file question ends when the keyboard reaches another field", async () => {
+  const { page, tab, peer } = await open();
+  await page.evaluate(() => {
+    document.getElementById("file")?.insertAdjacentHTML("afterend", '<input id="next">');
+  });
+  await page.click("#file");
+  const { ask } = await asked(peer, tab, "file");
+  await page.keyboard.press("Tab");
+  expect(await over(peer, ask)).toEqual({ kind: "asked", tab, ask });
+});
+
+test("a file question ends with a key in another field that the page chose", async () => {
+  const { page, tab, peer } = await open();
+  await page.click("#file");
+  const { ask } = await asked(peer, tab, "file");
+  await page.evaluate(() => document.getElementById("date")?.focus());
+  await page.keyboard.press("Control+a");
+  expect(await over(peer, ask)).toEqual({ kind: "asked", tab, ask });
+});
+
+test("a file question stays while the keyboard reaches a button", async () => {
+  const { page, tab, peer, take } = await open();
+  const hold = await take();
+  await page.evaluate(() => {
+    document.getElementById("file")?.insertAdjacentHTML("afterend", "<button>Next</button>");
+  });
+  await page.click("#file");
+  const { ask } = await asked(peer, tab, "file");
+  await page.keyboard.press("Tab");
+  await Bun.sleep(300);
+  peer.send({ kind: "answer", id: 2, tab, hold, ask, answer: { type: "file", paths: [] } });
+  expect(await peer.done(2)).toEqual({ kind: "done", to: "answer", id: 2 });
 });
 
 test("a list whose options were replaced ends with the answer that comes too late", async () => {
@@ -665,9 +763,8 @@ test("what a page prints comes as a PDF named after it", async () => {
 });
 
 test("a field in a frame of another site asks too", async () => {
-  const { page, tab, peer, take } = await open("framed");
+  const { tab, peer, take, frame } = await framed();
   const hold = await take();
-  const frame = page.frameLocator("iframe");
   await frame.locator("#colour").click();
   const { ask } = await asked(peer, tab, "colour");
   peer.send({
@@ -743,6 +840,48 @@ test("a second download of the same name tells its own progress", async () => {
     (m) => m.kind === "download" && m.download === download && m.received > 0,
   );
   expect(progress).toMatchObject({ state: "running", received: 4096, size: null });
+  release.resolve();
+  await downloaded(peer, tab, "complete");
+});
+
+const progressOf = (peer: Peer, tab: string) =>
+  peer.next((m) => m.kind === "download" && m.tab === tab && m.received > 0);
+
+test("a download does not tell the progress of the same file in a personal tab", async () => {
+  release = Promise.withResolvers();
+  const { page, tab, peer } = await open();
+  const personal = await (await harness.deps.manager.ensureContext("owner")).newPage();
+  await personal.goto(site.url.href);
+  await personal.evaluate(() => {
+    document.cookie = "size=big";
+  });
+  await personal.click("#slow");
+  await Bun.sleep(400);
+  await page.click("#slow");
+  expect(await progressOf(peer, tab)).toMatchObject({ state: "running", received: 4096 });
+  release.resolve();
+  expect(await downloaded(peer, tab, "complete")).toMatchObject({ size: 8192 });
+  await personal.close();
+});
+
+test("a download in a frame of another site tells its progress", async () => {
+  release = Promise.withResolvers();
+  const { tab, peer, frame } = await framed();
+  await frame
+    .locator("#slow")
+    .evaluate((link, address) => link.setAttribute("href", address), `${site.url.href}slow`);
+  await frame.locator("#slow").click();
+  expect(await progressOf(peer, tab)).toMatchObject({ state: "running", received: 4096 });
+  release.resolve();
+  await downloaded(peer, tab, "complete");
+});
+
+test("a download of a link for a new tab tells its progress", async () => {
+  release = Promise.withResolvers();
+  const { page, tab, peer } = await open();
+  await page.evaluate(() => document.getElementById("slow")?.setAttribute("target", "_blank"));
+  await page.click("#slow");
+  expect(await progressOf(peer, tab)).toMatchObject({ state: "running", received: 4096 });
   release.resolve();
   await downloaded(peer, tab, "complete");
 });

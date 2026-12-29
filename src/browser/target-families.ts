@@ -45,6 +45,13 @@ async function frameTreeOf(session: CDPSession, targetId: string) {
   }
 }
 
+type TargetInfo = {
+  targetId: string;
+  type: string;
+  openerId?: string;
+  parentFrameId?: string;
+  parentId?: string;
+};
 type Target<Agent> = { type: string; holder?: string; openedBy?: Agent };
 
 export class TargetFamilies<Agent> {
@@ -55,14 +62,7 @@ export class TargetFamilies<Agent> {
   private constructor(session: CDPSession, agentOf: (id: string) => Agent | undefined) {
     this.session = session;
     this.agentOf = agentOf;
-    session.on("Target.targetCreated", ({ targetInfo }) => {
-      const { targetId, type, openerId, parentFrameId, parentId } = targetInfo;
-      this.targets.set(targetId, {
-        type,
-        holder: type === "iframe" ? (parentFrameId ?? parentId) : undefined,
-        openedBy: openerId === undefined ? undefined : this.familyOf(openerId),
-      });
-    });
+    session.on("Target.targetCreated", ({ targetInfo }) => this.add(targetInfo));
     session.on("Target.targetDestroyed", ({ targetId }) => {
       this.targets.delete(targetId);
     });
@@ -71,7 +71,17 @@ export class TargetFamilies<Agent> {
   static async watch<Agent>(session: CDPSession, agentOf: (id: string) => Agent | undefined) {
     const families = new TargetFamilies(session, agentOf);
     await session.send("Target.setDiscoverTargets", { discover: true });
+    const { targetInfos } = await session.send("Target.getTargets");
+    for (const info of targetInfos) if (!families.targets.has(info.targetId)) families.add(info);
     return families;
+  }
+
+  private add({ targetId, type, openerId, parentFrameId, parentId }: TargetInfo) {
+    this.targets.set(targetId, {
+      type,
+      holder: type === "iframe" ? (parentFrameId ?? parentId) : undefined,
+      openedBy: openerId === undefined ? undefined : this.familyOf(openerId),
+    });
   }
 
   private familyOf(id: string): Agent | undefined {

@@ -224,12 +224,15 @@ export class Asks {
   private async file(tab: Tab, chooser: FileChooser) {
     const use = this.use(tab);
     const element = chooser.element();
-    const { accept, folder, placed } = await element.evaluate((field) => ({
-      ...(field instanceof HTMLInputElement
-        ? { accept: field.accept, folder: field.webkitdirectory }
-        : { accept: "", folder: false }),
-      placed: field.isConnected,
-    }));
+    const { accept, folder, placed } = await element.evaluate(
+      (field, stood) => ({
+        ...(field instanceof HTMLInputElement
+          ? { accept: field.accept, folder: field.webkitdirectory }
+          : { accept: "", folder: false }),
+        placed: !field.dispatchEvent(new Event(stood, { cancelable: true })),
+      }),
+      `${CHANNEL}-stood`,
+    );
     const stays = () =>
       element
         .evaluate(
@@ -243,7 +246,7 @@ export class Asks {
         .catch(() => false);
     const frame = await element.ownerFrame();
     const multiple = chooser.isMultiple();
-    if (this.uses.get(tab) !== use) return;
+    if (!(await stays()) || this.uses.get(tab) !== use) return;
     const ask = this.show(
       tab,
       {

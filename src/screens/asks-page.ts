@@ -81,6 +81,27 @@ export function watchPage(report: (text: string) => void, channel: string) {
     if (event.isTrusted && (look.takesValue(field) || look.takesValue(label))) tell({ used: true });
   }
 
+  let standing = new WeakSet<EventTarget>();
+  const stood = (event: Event) => {
+    if (event.target && standing.has(event.target)) event.preventDefault();
+  };
+  for (const type of ["mousedown", "keydown", "click"])
+    window.addEventListener(
+      type,
+      (event) => {
+        if (!event.isTrusted) return;
+        standing = new WeakSet();
+        for (const root of event.composedPath()) {
+          if (!(root instanceof Document || root instanceof ShadowRoot)) continue;
+          for (const field of root.querySelectorAll("input[type=file]")) {
+            standing.add(field);
+            field.addEventListener(`${channel}-stood`, stood);
+          }
+        }
+      },
+      true,
+    );
+
   function openList(field: HTMLSelectElement) {
     const options = [...field.options].filter(
       (option) => getComputedStyle(option).display !== "none",
@@ -185,6 +206,7 @@ export function watchPage(report: (text: string) => void, channel: string) {
     "keydown",
     (event) => {
       const field = look.fieldOf(event);
+      used(event);
       if (event.key === "Escape") end(field);
       const steps = event.key === "ArrowDown" || event.key === "ArrowUp";
       const opens =
@@ -192,6 +214,14 @@ export function watchPage(report: (text: string) => void, channel: string) {
         (event.altKey && steps) ||
         (event.key === " " && !(field instanceof HTMLInputElement && field.type === "color"));
       if (event.isTrusted && opens && openPicker(field)) event.preventDefault();
+    },
+    true,
+  );
+
+  window.addEventListener(
+    "keyup",
+    (event) => {
+      if (event.key === "Tab") used(event);
     },
     true,
   );

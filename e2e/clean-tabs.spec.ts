@@ -3,6 +3,7 @@ import type { Page } from "playwright-core";
 import type { Tab } from "../src/browser/tab.ts";
 import { repeatUntil, sleep } from "../src/shared/async.ts";
 import { useMcpHarness } from "../tests/mcpHarness.ts";
+import { TargetFamilies } from "../src/browser/target-families.ts";
 import { connectPeer, serveScreens } from "./screens-peer.ts";
 import { openedTab } from "./tools-harness.ts";
 
@@ -353,4 +354,15 @@ test("tabs with cookies of their own end with the browser", async () => {
   });
   expect(await repeatUntil(async () => (manager.running ? undefined : true))).toBe(true);
   expect(await whoIs(await openAs(session("job"), app), app)).toBe("nobody");
+});
+
+test("a second watch over a browser knows the pages that stood there before", async () => {
+  const context = await harness.deps.manager.ensureContext();
+  const watcher = await context.browser()?.newBrowserCDPSession();
+  if (!watcher) throw new Error("No browser");
+  await TargetFamilies.watch(watcher, (id) => id);
+  const families = await TargetFamilies.watch(watcher, (id) => id);
+  const { targetInfos } = await watcher.send("Target.getTargets");
+  const page = targetInfos.find(({ type }) => type === "page")?.targetId ?? "";
+  expect(await families.find(page)).toEqual({ agent: page });
 });

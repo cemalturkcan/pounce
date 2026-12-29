@@ -45,6 +45,7 @@ import { type BrowserName, BrowserLife, protectAccountTab, stopPopupDocument } f
 import { CookieSets, guardSharedCookies, type TabPlace } from "./clean-tabs.ts";
 import { answerWithoutTab } from "./dialogs.ts";
 import { followDownloads } from "./downloads.ts";
+import { TargetFamilies } from "./target-families.ts";
 import { belongsElsewhere, nextFrame, ownerWindow, RenderKeeper } from "./foreground.ts";
 import { installPasskeyHook, PASSKEY_KEY } from "./page-hooks.ts";
 import { consoleCaptureSites, setConsoleCapture } from "../page/sites.ts";
@@ -285,7 +286,14 @@ export class BrowserManager {
     const browser = context.browser();
     if (browser) {
       const session = await this.browserCDPSession(browser);
-      session.on("Browser.downloadWillBegin", (event) => this.screens?.downloads.arriving(event));
+      const families = await TargetFamilies.watch(session, (id) =>
+        this.listTabs().find((tab) => tab.targetId === id),
+      );
+      session.on("Browser.downloadWillBegin", (event) => {
+        if (!this.screens) return;
+        const from = families.find(event.frameId).then((place) => place?.agent);
+        void this.screens.downloads.arriving(event, from);
+      });
       session.on("Browser.downloadProgress", (event) => this.screens?.downloads.arrived(event));
     }
     await this.equip(context, life);

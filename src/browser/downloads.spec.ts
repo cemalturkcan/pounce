@@ -90,25 +90,28 @@ type Told = Extract<ServerMessage, { kind: "download" }>;
 const URL_OF_FILE = "https://files.example/report.csv";
 const NAME = "report.csv";
 
+// SAFETY: the list reads only the id, the owner and the screen of a tab
+const tabOf = (id: string) => ({ id, owner: "one" }) as Tab;
+
 function downloadsOfOneUrl() {
   const told: Told[] = [];
   const downloads = new Downloads((message) => told.push(message));
+  const mine = tabOf("t1");
   const progress = (guid: string, receivedBytes: number, totalBytes: number, state: string) =>
     downloads.arrived({ guid, receivedBytes, totalBytes, state });
   return {
     downloads,
+    mine,
     progress,
-    announce: (guid: string) =>
-      downloads.arriving({ guid, url: URL_OF_FILE, suggestedFilename: NAME }),
-    begin() {
+    announce: (guid: string, from: Promise<Tab | undefined> = Promise.resolve(mine)) =>
+      downloads.arriving({ guid, url: URL_OF_FILE, suggestedFilename: NAME }, from),
+    begin(tab = mine) {
       // SAFETY: the list reads only the address and the name of a download and calls its cancel
       const download = {
         url: () => URL_OF_FILE,
         suggestedFilename: () => NAME,
         cancel: async () => undefined,
       } as Download;
-      // SAFETY: the list reads only the id, the owner and the screen of a tab
-      const tab = { id: "t1", owner: "one" } as Tab;
       downloads.begin(tab, download, new Promise(() => undefined));
       return told.at(-1)?.download ?? "";
     },
@@ -121,34 +124,67 @@ function downloadsOfOneUrl() {
 
 test("a download of a name that was collected before starts without its progress", async () => {
   const { downloads, announce, progress, begin, shown } = downloadsOfOneUrl();
-  announce("first");
+  await announce("first");
   const first = downloads.get(begin());
   progress("first", 13, 13, "inProgress");
   if (first) void downloads.collect(first);
-  announce("second");
+  await announce("second");
   const second = begin();
   progress("second", 4096, 8192, "inProgress");
   expect(shown(second)).toEqual([4096, 8192]);
 });
 
-test("a download does not take the progress of one that ended in no tab of an agent", () => {
+test("a download does not take the progress of one that comes from no tab of an agent", async () => {
   const { announce, progress, begin, shown } = downloadsOfOneUrl();
-  announce("elsewhere");
-  progress("elsewhere", 13, 13, "completed");
-  announce("mine");
-  const mine = begin();
+  await announce("elsewhere", Promise.resolve(undefined));
+  progress("elsewhere", 13, 130, "inProgress");
+  await announce("mine");
+  const id = begin();
   progress("mine", 4096, 8192, "inProgress");
-  expect(shown(mine)).toEqual([4096, 8192]);
+  expect(shown(id)).toEqual([4096, 8192]);
 });
 
-test("two downloads of one name at the same time tell each its own progress", () => {
+test("a download does not take the progress of one that comes from another tab", async () => {
+  const { mine, announce, progress, begin, shown } = downloadsOfOneUrl();
+  const other = tabOf("t2");
+  await announce("other", Promise.resolve(other));
+  await announce("mine");
+  const ids = [begin(mine), begin(other)];
+  progress("other", 10, 100, "inProgress");
+  progress("mine", 20, 200, "inProgress");
+  expect(ids.map(shown)).toEqual([
+    [20, 200],
+    [10, 100],
+  ]);
+});
+
+test("a download whose tab is found late has the progress made until then", async () => {
+  const { mine, announce, progress, begin, shown } = downloadsOfOneUrl();
+  const found = Promise.withResolvers<Tab>();
+  const announced = announce("late", found.promise);
+  const id = begin();
+  progress("late", 4096, 8192, "inProgress");
+  found.resolve(mine);
+  await announced;
+  expect(shown(id)).toEqual([4096, 8192]);
+});
+
+test("a download has no progress when it cannot be told where it comes from", async () => {
   const { announce, progress, begin, shown } = downloadsOfOneUrl();
-  announce("first");
-  announce("second");
-  const [first, second] = [begin(), begin()];
+  await announce("lost", Promise.reject(new Error("The target closed.")));
+  const id = begin();
+  progress("lost", 4096, 8192, "inProgress");
+  expect(shown(id)).toEqual([0, null]);
+});
+
+test("two downloads of one name in one tab tell each its own progress", async () => {
+  const { announce, progress, begin, shown } = downloadsOfOneUrl();
+  await announce("first");
+  await announce("second");
+  const ids = [begin(), begin()];
   progress("second", 20, 200, "inProgress");
   progress("first", 10, 100, "inProgress");
-  expect([shown(first), shown(second)]).toEqual([
+  expect(ids.map(shown)).toEqual([
     [10, 100],
     [20, 200],
   ]);
