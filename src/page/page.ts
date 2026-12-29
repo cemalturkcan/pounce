@@ -1,5 +1,6 @@
 import type { Frame, Locator, Page, Request, Response } from "playwright-core";
 import { repeatUntil, sleep, TIMED_OUT, withDeadline } from "../shared/async.ts";
+import { checkNavigation } from "../screens/closed-tabs.ts";
 import type { BrowserManager, RefIssue } from "../browser/manager.ts";
 import { ToolError } from "../shared/errors.ts";
 import { type OutputStore, shownUrl } from "../shared/output.ts";
@@ -143,10 +144,12 @@ export async function settleHistoryStep(page: Page) {
     .catch(() => undefined);
 }
 
-export async function hasHistoryEntry(tab: Tab, step: "back" | "forward") {
+export async function hasHistoryEntry(manager: BrowserManager, tab: Tab, step: "back" | "forward") {
   const session = await tab.session;
   const { currentIndex, entries } = await session.send("Page.getNavigationHistory");
-  return step === "back" ? currentIndex > 0 : currentIndex < entries.length - 1;
+  const entry = entries[currentIndex + (step === "back" ? -1 : 1)];
+  if (entry) checkNavigation(manager, entry.url);
+  return !!entry;
 }
 
 export async function historyEnd(page: Page, step: "back" | "forward") {

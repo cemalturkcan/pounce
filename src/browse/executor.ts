@@ -1,5 +1,5 @@
 import { agentWork } from "../shared/call-scope.ts";
-import { hiddenTab } from "../screens/closed-tabs.ts";
+import { closedToAgents } from "../screens/closed-tabs.ts";
 import { readFile } from "node:fs/promises";
 import { z } from "zod";
 import type { AskImageBlock, AskTextBlock } from "../ask/adapter.ts";
@@ -147,7 +147,7 @@ export async function openBrowseExecutor(
 
   const visible = (id: string) => {
     const tab = manager.peekTab(id);
-    return tab && !hiddenTab(tab) ? tab : undefined;
+    return tab && !closedToAgents(tab) ? tab : undefined;
   };
   const closeOne = async (id: string) => {
     if (visible(id)) await withDeadline(manager.closeTab(id), CLOSE_MS).catch(() => undefined);
@@ -227,14 +227,14 @@ export async function openBrowseExecutor(
           tab.createdAt >= startedAt,
       );
     await inSequence(popups, async (popup) => {
-      if (hiddenTab(popup)) return;
+      if (closedToAgents(popup)) return;
       agentWork()?.enter(popup);
       popup.browse = BROWSE_FLAGS;
       await withDeadline(
         popup.page.waitForLoadState("domcontentloaded", { timeout: POPUP_LOAD_MS }),
         POPUP_LOAD_MS + 500,
       ).catch(() => undefined);
-      if (hiddenTab(popup)) return;
+      if (closedToAgents(popup)) return;
       const url = popup.page.url();
       if (url !== "about:blank" && offLimits(url, policy)) {
         await closeOne(popup.id);

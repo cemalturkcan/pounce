@@ -1,5 +1,9 @@
-import { closedToAgents, hiddenTab } from "../screens/closed-tabs.ts";
-import { OWNER_HAS_TAB } from "../screens/holder.ts";
+import {
+  checkNavigation,
+  closedToAgents,
+  hiddenTab,
+  OWNER_HAS_TAB,
+} from "../screens/closed-tabs.ts";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { Response } from "playwright-core";
 import { z } from "zod";
@@ -533,6 +537,7 @@ export function registerTabTools(server: McpServer, deps: ToolDeps) {
     if (input.clean)
       throw new ToolError("Only a new tab can be a clean one.", "Call navigate without tab.");
     if (!HISTORY_STEPS.has(input.url)) {
+      checkNavigation(manager, normalizeUrl(input.url));
       await checkAddress(tab.browser, normalizeUrl(input.url), input.self_made);
       await manager.checkPlace(tab, normalizeUrl(input.url));
     }
@@ -550,7 +555,7 @@ export function registerTabTools(server: McpServer, deps: ToolDeps) {
           ? undefined
           : normalizeUrl(input.url);
     const step = input.url === "back" || input.url === "forward" ? input.url : undefined;
-    if (step && !(await hasHistoryEntry(tab, step)))
+    if (step && !(await hasHistoryEntry(manager, tab, step)))
       return { text: await historyEnd(tab.page, step), status: undefined };
     const stampBefore = step ? await documentStamp(tab.page) : undefined;
     let outcome: Awaited<ReturnType<typeof leaveGuarded>>;

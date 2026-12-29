@@ -1,4 +1,4 @@
-import { hiddenTab, SECRET_TAB } from "./closed-tabs.ts";
+import { checkReach, OWNER_HAS_TAB, refusal, relatedTabs, stopTraces } from "./closed-tabs.ts";
 import type { Browser, BrowserContext } from "playwright-core";
 import { stopConsent } from "../overlays/consent.ts";
 import { inSequence } from "../shared/async.ts";
@@ -13,8 +13,8 @@ import { downloadSavedEvent } from "../browser/tab-watch.ts";
 import { existsSync } from "node:fs";
 import { unfit } from "./sizes.ts";
 import { ScreenError, type Answer, type RequestOf, type ScreenContext } from "./request.ts";
+import type { BrowserManager } from "../browser/manager.ts";
 
-export const OWNER_HAS_TAB = "The owner has this tab in hand.";
 export const INTERRUPTED =
   OWNER_HAS_TAB +
   " The action may have been cut short. Its result is unknown; look again before continuing.";
@@ -32,9 +32,18 @@ export class AgentWork {
     this.interrupt = interrupt;
   }
 
-  enter(target: Tab | BrowserContext | Browser) {
-    if ("page" in target && hiddenTab(target)) throw new ToolError(SECRET_TAB);
-    if ("screen" in target && target.screen?.holder) throw new ToolError(OWNER_HAS_TAB);
+  enter(target: Tab) {
+    const reason = refusal(target);
+    if (reason) throw new ToolError(reason);
+    this.track(target);
+  }
+
+  reach(manager: BrowserManager, target: BrowserContext | Browser) {
+    checkReach(manager, target);
+    this.track(target);
+  }
+
+  private track(target: Tab | BrowserContext | Browser) {
     if (!this.pending) return;
     const group = active.get(target) ?? new Set<AgentWork>();
     active.set(target, group);
@@ -74,26 +83,33 @@ async function releaseInput(tab: Tab) {
   });
 }
 
-export async function stopAgents(tab: Tab, signal?: AbortSignal) {
+export async function stopAgents(tab: Tab, group: Tab[], signal?: AbortSignal) {
   const context = tab.page.context();
   const browser = context.browser();
   const work = new Set([
-    ...(active.get(tab) ?? []),
+    ...group.flatMap((other) => [...(active.get(other) ?? [])]),
     ...(active.get(context) ?? []),
-    ...((tab.screen?.secret && browser && active.get(browser)) || []),
+    ...((browser && active.get(browser)) || []),
   ]);
   for (const action of work) action.interrupt();
   const stopped = Promise.all([
-    stopConsent(tab),
-    finishInterceptions(tab),
+    ...group.flatMap((other) => [stopConsent(other), finishInterceptions(other)]),
     ...[...work].map((action) => action.done),
   ]);
   if (tab.screen?.secret) await stopped;
   else await unlessDialog(tab, stopped);
   signal?.throwIfAborted();
-  await Promise.all([finishRecording(tab), clearRules(tab), unlessDialog(tab, pauseConsole(tab))]);
+  await Promise.all([
+    stopTraces(tab),
+    unlessDialog(tab, pauseConsole(tab)),
+    ...group.flatMap((other) => [finishRecording(other), clearRules(other)]),
+  ]);
   signal?.throwIfAborted();
-  await unlessDialog(tab, releaseInput(tab));
+  await Promise.all(
+    group
+      .filter((other) => other === tab || !other.screen?.holder)
+      .map((other) => unlessDialog(other, releaseInput(other))),
+  );
 }
 
 export async function agentsDone(tab: Tab) {
@@ -182,7 +198,7 @@ export async function holder(
       screens.changed(tab);
     }
     if (signal.aborted) throw cancelled;
-    const stopped = stopAgents(tab, waiting.signal);
+    const stopped = stopAgents(tab, relatedTabs(tab), waiting.signal);
     const interrupted = new Promise<never>((_, reject) => {
       if (waiting.signal.aborted) reject(cancelled);
       else waiting.signal.addEventListener("abort", () => reject(cancelled), { once: true });

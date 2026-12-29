@@ -1,3 +1,4 @@
+import { nativeId } from "./native-tabs.ts";
 import { extensionWorker, ownTabSound, soundExtension } from "./extension/index.ts";
 import type { BrowserContext, CDPSession, Frame } from "playwright-core";
 import { z } from "zod";
@@ -36,12 +37,16 @@ async function attach(
     (info) => info.type === "background_page" && info.url === url + "capture.html",
   );
   if (!target) throw new Error("No capture document.");
-  return session.send("Target.attachToTarget", { targetId: target.targetId, flatten: false });
+  return {
+    worker,
+    ...(await session.send("Target.attachToTarget", { targetId: target.targetId, flatten: false })),
+  };
 }
 
 type Device = {
   streams: Map<string, Source>;
   run: (expression: string) => Promise<void>;
+  tabId?: (tab: Tab) => Promise<number>;
 };
 const devices = new WeakMap<BrowserContext, Promise<Device>>();
 const pageDevices = new WeakMap<Tab, Promise<Device>>();
@@ -54,7 +59,7 @@ async function connect(
   session: CDPSession,
   dataDir: string,
 ): Promise<Device> {
-  const { sessionId } = await attach(context, session, soundExtension(dataDir));
+  const { sessionId, worker } = await attach(context, session, soundExtension(dataDir));
   const pending = new Map<number, ReturnType<typeof Promise.withResolvers<void>>>();
   const streams = new Map<string, Source>();
   let sequence = 0;
@@ -107,6 +112,7 @@ async function connect(
   await command("Runtime.addBinding", { name: BINDING });
   return {
     streams,
+    tabId: (tab) => nativeId(tab, worker),
     run: (expression) => command("Runtime.evaluate", { expression, awaitPromise: true }),
   };
 }
@@ -176,12 +182,10 @@ class Source {
   private readonly id = crypto.randomUUID();
   private readonly tab: Tab;
   private readonly device: Device;
-  private readonly target?: string;
 
-  constructor(tab: Tab, device: Device, target?: string) {
+  constructor(tab: Tab, device: Device) {
     this.tab = tab;
     this.device = device;
-    this.target = target;
   }
 
   async start(context: ScreenContext) {
@@ -197,7 +201,7 @@ class Source {
     if (this.tab.page.isClosed()) return this.stop();
     sources.set(this.tab, this);
     this.tab.page.once("close", this.closed);
-    if (!this.target) this.tab.page.on("framenavigated", this.navigated);
+    if (!this.device.tabId) this.tab.page.on("framenavigated", this.navigated);
     this.add(context);
   }
 
@@ -212,9 +216,10 @@ class Source {
     }
   }
 
-  private begin() {
+  private async begin() {
+    const target = await this.device.tabId?.(this.tab);
     return this.device.run(
-      `startSound(${JSON.stringify(this.id)},${JSON.stringify(this.target ?? null)})`,
+      `startSound(${JSON.stringify(this.id)},${JSON.stringify(target ?? null)})`,
     );
   }
 
@@ -269,11 +274,7 @@ export async function sound(context: ScreenContext, request: RequestOf<"listen">
     const shared = await context.manager.ensureContext("agents");
     const added =
       shared === tab.page.context()
-        ? new Source(
-            tab,
-            await deviceFor(shared, context.manager.config.dataDir),
-            (await (await tab.session).send("Target.getTargetInfo")).targetInfo.targetId,
-          )
+        ? new Source(tab, await deviceFor(shared, context.manager.config.dataDir))
         : new Source(tab, await pageDevice(tab));
     await added.start(context);
   }

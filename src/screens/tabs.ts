@@ -106,7 +106,7 @@ export class ScreenTabs {
         if (tab.page.isClosed()) return;
       }
     }
-    if (tab.screen.holder || tab.screen.secret) await stopAgents(tab);
+    if (tab.screen.holder || tab.screen.secret) await stopAgents(tab, [tab]);
     const known = source === "agent" || source === "owner" ? undefined : source.screenSize;
     let assumed = false;
     const asking = () => {

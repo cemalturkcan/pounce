@@ -66,3 +66,14 @@ export function extensionWorker(
   void opening.then((worker) => worker.once("close", forget), forget);
   return opening;
 }
+
+export async function screenWorker(context: BrowserContext, dataDir: string) {
+  const browser = context.browser();
+  if (!browser) throw new Error("No browser.");
+  const session = await browser.newBrowserCDPSession();
+  try {
+    return await extensionWorker(context, session, soundExtension(dataDir));
+  } finally {
+    await session.detach();
+  }
+}

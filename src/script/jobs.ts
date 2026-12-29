@@ -231,7 +231,12 @@ export class JobRunner {
         label: label || undefined,
         codeChars: code.length,
       });
-      return runScript(deps, owner, tab, code, { given, signal: controller.signal, onLog }).then(
+      return runScript(deps, owner, tab, code, {
+        given,
+        signal: controller.signal,
+        onLog,
+        interrupt: action.interrupt,
+      }).then(
         async (result) => {
           job.state = "done";
           job.returned = keptValue(deps.redactor.redact(result.returned));

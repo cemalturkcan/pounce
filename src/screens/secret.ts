@@ -1,5 +1,6 @@
 import { untilAborted } from "../shared/async.ts";
-import { seal, stopTraces } from "./closed-tabs.ts";
+import { hideVisits } from "./visits.ts";
+import { relatedTabs, seal } from "./closed-tabs.ts";
 import { stopAgents } from "./holder.ts";
 import { ScreenError, type Answer, type RequestOf, type ScreenContext } from "./request.ts";
 
@@ -17,7 +18,7 @@ export async function secret(
   tab.page.once("close", cancel);
   try {
     await untilAborted(
-      stopAgents(tab).then(() => stopTraces(tab)),
+      Promise.all([stopAgents(tab, relatedTabs(tab)), hideVisits(manager, tab)]),
       barrier.signal,
       () => new ScreenError("cancelled", "The tab is closing."),
     );

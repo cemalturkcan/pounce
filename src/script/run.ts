@@ -1,6 +1,11 @@
 import { agentFront } from "../screens/window.ts";
-import { closedToAgents, hiddenTab, noteTrace, SECRET_TAB } from "../screens/closed-tabs.ts";
-import { AgentWork, INTERRUPTED, OWNER_HAS_TAB, trackPress } from "../screens/holder.ts";
+import {
+  closedToAgents,
+  checkNavigation,
+  internalAddress,
+  noteTrace,
+} from "../screens/closed-tabs.ts";
+import { AgentWork, INTERRUPTED, trackPress } from "../screens/holder.ts";
 import type { BrowserContext, Locator, Page } from "playwright-core";
 import { type BrowserManager, checkAgentClose, DRAW_WAIT_MS } from "../browser/manager.ts";
 import { visibleRequests } from "../browser/network.ts";
@@ -10,7 +15,7 @@ import { logEvent } from "../log/logger.ts";
 import { describeError, describeScriptMessage, messageOf, ToolError } from "../shared/errors.ts";
 import { extractPage } from "../page/extract.ts";
 import type { OutputStore, Redactor } from "../shared/output.ts";
-import { issuingSnapshot, pageLinks, pageText, shownTitle } from "../page/page.ts";
+import { hasHistoryEntry, issuingSnapshot, pageLinks, pageText, shownTitle } from "../page/page.ts";
 import { registerSecret, type SecretField, type SecretStore } from "../shared/secrets.ts";
 import { interactiveOnly } from "../page/snapshot.ts";
 import { type CompareOptions, compareDesign } from "../visual/compare.ts";
@@ -19,7 +24,7 @@ import type { AskAdapterSource } from "../ask/adapter-source.ts";
 import { CheckedRefs, type GivenRefs } from "./checked-refs.ts";
 import { mainWorldMember } from "./main-world.ts";
 import { OwnerAccess } from "./owner-access.ts";
-import { callMember, ScriptHost, type ScriptOutcome, ThrownByScript } from "./host.ts";
+import { callMember, kindOf, ScriptHost, type ScriptOutcome, ThrownByScript } from "./host.ts";
 import { z } from "zod";
 import { isText, scriptFrames, wireError } from "./wire.ts";
 import { dialogStatus } from "../browser/dialogs.ts";
@@ -37,6 +42,7 @@ type ScriptOptions = {
   timeoutMs?: number;
   signal?: AbortSignal;
   onLog?: (line: string) => void;
+  interrupt?: () => void;
 };
 
 type ScriptResult = ScriptOutcome & { logs: string[] };
@@ -136,10 +142,7 @@ export async function runScript(
     if (object === context) return context;
     if (object === manager.ownerContext) return manager.ownerContext;
     if (manager.screens)
-      return context
-        .browser()
-        ?.contexts()
-        .find((candidate) => candidate === object);
+      return manager.agentsBrowser?.contexts().find((candidate) => candidate === object);
   };
   const logs: string[] = [];
   const opened = new Set<Tab>();
@@ -180,7 +183,9 @@ export async function runScript(
     const parent = opener ? manager.tabOf(opener) : undefined;
     if (parent && (parent.owner === owner || rendering.has(parent))) keepReached(target);
   };
-  const work = new AgentWork(() => void host.halt({ reason: "cancelled", message: INTERRUPTED }));
+  const work = new AgentWork(
+    options.interrupt ?? (() => void host.halt({ reason: "cancelled", message: INTERRUPTED })),
+  );
   const drive = (target: Tab) => {
     if (beingRestored(target)) throw notRestored(target);
     work.enter(target);
@@ -300,7 +305,12 @@ export async function runScript(
       },
       onExport: (object, method, source) => {
         ownerAccess.follow(object, source);
+        if (manager.screens && kindOf(object) === "Worker") {
+          checkNavigation(manager, z.string().parse(callMember(object, "url", [])));
+        }
         const reached = manager.tabOf(object);
+        if (manager.screens && kindOf(object) === "Page" && !reached)
+          throw new ToolError("This page is not open to scripts.");
         if (reached) {
           work.enter(reached);
           void keepIfScripts(reached, method);
@@ -310,7 +320,7 @@ export async function runScript(
         const ownerContext = manager.ownerContext;
         const allowed = ownerAccess.replacement(object, method);
         if (manager.screens && (method === "startTracing" || method === "stopTracing")) {
-          const browser = context.browser();
+          const browser = manager.agentsBrowser;
           if (object === browser && browser)
             return async (...args: unknown[]) => {
               const result = await callMember(browser, method, args);
@@ -330,28 +340,25 @@ export async function runScript(
               });
           if (manager.screens && method !== "newPage") {
             const browser = browserContext.browser();
-            if (browser && (method === "browser" || method === "newCDPSession")) {
-              if (
-                manager
-                  .listTabs()
-                  .some(
-                    (candidate) =>
-                      candidate.page.context().browser() === browser && hiddenTab(candidate),
-                  )
-              )
-                throw new ToolError(SECRET_TAB);
-              work.enter(browser);
-            }
-            if (
-              manager
-                .listTabs()
-                .some(
-                  (candidate) => candidate.page.context() === object && closedToAgents(candidate),
-                )
-            )
-              throw new ToolError(OWNER_HAS_TAB);
-            work.enter(browserContext);
+            work.reach(manager, method === "browser" && browser ? browser : browserContext);
+            if (method === "serviceWorkers")
+              return () =>
+                browserContext.serviceWorkers().filter((worker) => !internalAddress(worker.url()));
           }
+        }
+        if (manager.screens) {
+          if (method === "newBrowserCDPSession" || method === "newCDPSession")
+            throw new ToolError("Raw CDP access is closed to scripts while screens are served.");
+          if (
+            object === manager.agentsBrowser &&
+            ["browserType", "newPage", "newContext"].includes(method)
+          )
+            throw new ToolError("Open a managed tab with openTab while screens are served.");
+          if (method === "goto" && !manager.tabOf(object) && !allowed)
+            return (...args: unknown[]) => {
+              checkNavigation(manager, z.string().parse(args[0]));
+              return callMember(object, method, args);
+            };
         }
         if (manager.screens && (method === "down" || method === "up")) {
           const input = scriptInput(manager, object, method);
@@ -361,6 +368,14 @@ export async function runScript(
         if (manager.screens && browserContext && method === "newPage")
           return () => openTab(undefined, "agents", browserContext);
         const ownerTab = manager.tabOf(object);
+        if (manager.screens && ownerTab) {
+          if (method === "request") work.reach(manager, ownerTab.page.context());
+          if (method === "goBack" || method === "goForward")
+            return async (...args: unknown[]) => {
+              await hasHistoryEntry(manager, ownerTab, method === "goBack" ? "back" : "forward");
+              return callMember(ownerTab.page, method, args);
+            };
+        }
         if (ownerTab?.screen && method === "requests") return () => visibleRequests(ownerTab);
         if (manager.screens && method === "close") {
           if (ownerTab?.screen)
@@ -369,10 +384,14 @@ export async function runScript(
               ownerTab.closeReason = "agent";
               return callMember(ownerTab.page, method, args);
             };
-          if (object === context || object === context.browser())
+          if (browserContext || object === manager.agentsBrowser)
             return (...args: unknown[]) => {
               for (const candidate of manager.listTabs())
-                if (candidate.page.context() === context) checkAgentClose(candidate);
+                if (
+                  candidate.page.context() === browserContext ||
+                  candidate.page.context().browser() === object
+                )
+                  checkAgentClose(candidate);
               return callMember(object, method, args);
             };
         }
@@ -380,6 +399,7 @@ export async function runScript(
           return () => agentFront(ownerTab);
         if (ownerTab && object === ownerTab.page && method === "goto")
           return async (...args: unknown[]) => {
+            checkNavigation(manager, z.string().parse(args[0]));
             if (await manager.sharesCookiesWithLocal(ownerTab, z.string().parse(args[0])))
               throw new ToolError(
                 "This tab has the cookies all sessions share, and local addresses have cookies of their own for each session.",

@@ -73,6 +73,7 @@ test("the panel watches the window including Chrome's own controls", async () =>
 
 import type { Tab } from "../src/browser/tab.ts";
 import type { RequestOf } from "../src/screens/request.ts";
+import { inspect } from "../src/screens/native-tabs.ts";
 import { soundExtension } from "../src/screens/extension/index.ts";
 
 let sequence = 10;
@@ -131,10 +132,10 @@ async function active(tab: Tab) {
     .serviceWorkers()
     .find((w) => w.url() === soundExtension(harness.config.dataDir).url + "worker.js");
   if (!worker) throw new Error("No worker");
-  return worker.evaluate(
-    '(async()=>{const target=(await chrome.debugger.getTargets()).find(t=>t.id==="' +
-      tab.targetId +
-      '"); return (await chrome.tabs.query({active:true,lastFocusedWindow:true})).some(t=>t.id===target?.tabId)})()',
+  const browser = tab.page.context().browser();
+  if (!browser) throw new Error("No browser");
+  return (await inspect(browser, worker)).some(
+    (t) => t.target === tab.targetId && t.focused && t.active,
   );
 }
 

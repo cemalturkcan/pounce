@@ -155,7 +155,7 @@ async function manageCookies({ manager, store }: ToolDeps, input: StorageInput, 
       );
     const address = input.domain ? `http://${input.domain.replace(/^\./, "")}` : url;
     const context = tab?.page.context() ?? (await manager.contextFor(owner, address ?? ""));
-    await context.addCookies([
+    await manager.agentContext(context).addCookies([
       {
         name: input.key,
         value: input.value,
@@ -185,7 +185,7 @@ async function manageCookies({ manager, store }: ToolDeps, input: StorageInput, 
   const contexts = tab ? [tab.page.context()] : await manager.contextsOf(owner);
   const found = await Promise.all(
     contexts.map(async (context) =>
-      (await context.cookies(tab ? [tab.page.url()] : undefined))
+      (await manager.agentContext(context).cookies(tab ? [tab.page.url()] : undefined))
         .filter((cookie) => !domain || domainMatches(cookie.domain, domain))
         .filter((cookie) => !input.key || cookie.name === input.key)
         .map((cookie) => ({ context, cookie })),

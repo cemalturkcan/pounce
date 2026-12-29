@@ -158,7 +158,7 @@ async function sendRequest(
   } else {
     const context =
       tab && manager.isClean(tab) ? tab.page.context() : await manager.contextFor(owner, url.href);
-    const response = await context.request.fetch(url.href, {
+    const response = await manager.agentContext(context).request.fetch(url.href, {
       method,
       headers,
       data: body,

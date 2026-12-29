@@ -3,6 +3,7 @@ import { z } from "zod";
 import { ACTION_TIMEOUT_MS, type BrowserManager } from "../browser/manager.ts";
 import { ownerDisplays } from "../browser/launch.ts";
 import { runCommand } from "../cli/process.ts";
+import { currentPage } from "./native-tabs.ts";
 import { pageSession } from "../browser/page-session.ts";
 import { repeatUntil, withDeadline, TIMED_OUT, withTimeout } from "../shared/async.ts";
 import { parseJson, parseJsonOrThrow } from "../shared/decode.ts";
@@ -45,11 +46,6 @@ const commandReply = z.object({
     })
     .optional(),
 });
-const attached = z.object({
-  method: z.literal("Target.attachedToTarget"),
-  params: z.object({ targetInfo: z.object({ type: z.literal("page"), targetId: z.string() }) }),
-});
-
 async function controls(context: BrowserContext) {
   const browser = context.browser();
   if (!browser) throw ended();
@@ -118,31 +114,6 @@ function ended() {
 }
 function missing() {
   return new ScreenError("unknown_tab", "This is not an open personal tab.");
-}
-
-async function currentPage(session: CDPSession, targetId: string) {
-  const { sessionId } = await session.send("Target.attachToTarget", { targetId });
-  let child: string | undefined;
-  function received(event: { sessionId: string; message: string }) {
-    if (event.sessionId !== sessionId) return;
-    const message = parseJson(event.message, attached);
-    if (message.success) child = message.data.params.targetInfo.targetId;
-  }
-  session.on("Target.receivedMessageFromTarget", received);
-  try {
-    await session.send("Target.sendMessageToTarget", {
-      sessionId,
-      message: JSON.stringify({
-        id: 1,
-        method: "Target.setAutoAttach",
-        params: { autoAttach: true, waitForDebuggerOnStart: false, flatten: true },
-      }),
-    });
-    return child;
-  } finally {
-    session.off("Target.receivedMessageFromTarget", received);
-    await session.send("Target.detachFromTarget", { sessionId }).catch(() => undefined);
-  }
 }
 
 const transfers = new WeakMap<Page, Set<Request | Download>>();

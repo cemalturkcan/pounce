@@ -1,3 +1,4 @@
+import { inspect, type Place } from "./native-tabs.ts";
 import { unlessDialog } from "../browser/dialogs.ts";
 import type { Browser, Worker } from "playwright-core";
 import { z } from "zod";
@@ -11,18 +12,6 @@ import { extensionWorker, soundExtension } from "./extension/index.ts";
 import { heldTab, trackPress } from "./holder.ts";
 import { ScreenError, type RequestOf, type ScreenContext } from "./request.ts";
 
-const places = z.array(
-  z.object({
-    id: z.number(),
-    window: z.number(),
-    target: z.string().optional(),
-    active: z.boolean(),
-    opener: z.number().optional(),
-    normal: z.boolean(),
-    focused: z.boolean(),
-  }),
-);
-type Place = z.infer<typeof places>[number];
 type Bounds = Awaited<ReturnType<AgentDisplay["focused"]>>;
 type Frame = (bytes: Buffer<ArrayBuffer>, document: string) => void;
 type Action = RequestOf<"input">["action"];
@@ -94,23 +83,6 @@ export function windowClosed(tab: Tab) {
   const job = closing.get(tab) ?? forJob(tab);
   if (job?.tab === tab) job.closed();
   closing.delete(tab);
-}
-
-async function inspect(worker: Worker) {
-  return places.parse(
-    await worker.evaluate(`(async()=>{
-      const [targets,tabs,focused,normal]=await Promise.all([
-        chrome.debugger.getTargets(), chrome.tabs.query({}),
-        chrome.tabs.query({active:true,lastFocusedWindow:true}), chrome.tabs.query({windowType:"normal"})
-      ]);
-      const byId=new Map(targets.filter(t=>t.type==="page").map(t=>[t.tabId,t.id]));
-      const regular=new Set(normal.map(t=>t.id));
-      return tabs.map(t=>({
-        id:t.id, window:t.windowId, opener:t.openerTabId, active:t.active,
-        normal:regular.has(t.id), focused:t.id===focused[0]?.id, target:byId.get(t.id)
-      }));
-    })()`),
-  );
 }
 
 function stale(): never {
@@ -291,7 +263,7 @@ class JobWindow {
     this.stop(false);
     if (!remaining.length) return;
     if (!worker) return announce(remaining[0]);
-    void inspect(worker).then(
+    void inspect(this.browser, worker).then(
       (list) =>
         announce(this.match(list.find((p) => p.active && p.window === windowId)) ?? remaining[0]),
       () => announce(remaining[0]),
@@ -316,7 +288,7 @@ class JobWindow {
     }
     this.x = x;
     this.worker.once("close", this.disconnected);
-    const previous = this.match((await inspect(this.worker)).find((p) => p.focused));
+    const previous = this.match((await inspect(this.browser, this.worker)).find((p) => p.focused));
     if (previous && previous !== this.tab && !previous.screen?.holder) this.lastAgent = previous;
   }
   private readonly disconnected = () => {
@@ -326,7 +298,7 @@ class JobWindow {
   };
   async claim(manager: BrowserManager, tab: Tab) {
     if (!this.worker || !this.windowId || this.ended) return;
-    const list = await inspect(this.worker);
+    const list = await inspect(this.browser, this.worker);
     const opener = list.find((p) => p.target === this.tab.targetId);
     const created = list.find((p) => p.target === tab.targetId);
     if (
@@ -344,7 +316,7 @@ class JobWindow {
     this.follow(tab);
   }
   private async arrange(worker: Worker, x: AgentDisplay, typing = false) {
-    let list = await inspect(worker);
+    let list = await inspect(this.browser, worker);
     const current = list.find((t) => t.target === this.tab.targetId);
     if (!current || this.ended) return;
     const family = new Map(this.family().map((t) => [t.targetId, t]));
@@ -389,7 +361,7 @@ class JobWindow {
       await this.tab.page.bringToFront();
       this.windowId = id;
       if (!this.tab.dialog) await unlessDialog(this.tab, nextFrame(await this.tab.session));
-      list = await inspect(worker);
+      list = await inspect(this.browser, worker);
     }
     const front = list.find((p) => p.focused);
     if (
@@ -455,7 +427,7 @@ class JobWindow {
     const data = strip ? Buffer.concat([pixels, strip.data]) : pixels;
     if (this.ended || this.tab.screen?.document !== document) return;
     if (this.pixels?.equals(data) && this.document === document) return;
-    const list = await inspect(worker);
+    const list = await inspect(this.browser, worker);
     if (
       list.some((p) => p.window === this.windowId && !this.match(p)) ||
       list.find((p) => p.focused)?.target !== this.tab.targetId ||
@@ -572,7 +544,7 @@ class JobWindow {
     const candidates = this.family();
     await this.native(x, bounds, action);
     if (this.ended) return;
-    const list = await inspect(worker);
+    const list = await inspect(this.browser, worker);
     const front = list.find((t) => t.active && t.window === this.windowId);
     const next = this.match(front);
     if (

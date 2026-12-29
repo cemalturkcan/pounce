@@ -1,3 +1,6 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { finishVisits } from "../screens/visits.ts";
 import { watchPersonalTabs, openAccountTab, openPersonalTab } from "../screens/owner-tabs.ts";
 import { hasOtherWindow, nativeTab } from "../screens/window.ts";
 import {
@@ -5,7 +8,9 @@ import {
   closedToAgents,
   closePopups,
   hiddenTab,
-  SECRET_TAB,
+  joinOpener,
+  refusal,
+  checkNavigation,
 } from "../screens/closed-tabs.ts";
 import type { ScreenTabs } from "../screens/tabs.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -122,7 +127,7 @@ export class BrowserManager {
       },
       crashed: (tab) => {
         if (!tab.screen) return;
-        void this.closeTab(tab.id, { reason: "crashed" }).catch(() => this.onClose(tab, "crashed"));
+        void this.closeTab(tab.id, { reason: "crashed" }).catch(() => undefined);
       },
       closed: (tab) => this.onClose(tab),
       downloading: (tab, download, saving) => {
@@ -160,6 +165,10 @@ export class BrowserManager {
     setInterval(() => {
       if (this.running) void this.closeIdleOrphans().catch(() => undefined);
     }, ORPHAN_SWEEP_MS).unref();
+  }
+
+  get agentsBrowser() {
+    return this.lives.agents.context?.browser();
   }
 
   get ownerContext() {
@@ -221,10 +230,15 @@ export class BrowserManager {
     if (life.launches > 0) logEvent("browser_relaunch", { browser: name, launches: life.launches });
     let context: BrowserContext | undefined;
     try {
+      const recoverVisits =
+        this.screens &&
+        name === "agents" &&
+        existsSync(join(config.profileDir, "Default", "History"));
       context = await launchBrowser(life, this.screens !== undefined, () =>
         Boolean(this.windowOpener?.actions.length || this.windowOpener?.scripts?.size),
       );
       await this.prepare(context, life);
+      if (recoverVisits) await finishVisits(context, config.dataDir);
       life.context = context;
       context.on("close", () => this.reset(life));
       life.launches += 1;
@@ -325,7 +339,7 @@ export class BrowserManager {
       const opener =
         this.listTabs().find((tab) => tab.targetId === targetInfo.openerId) ??
         this.pendingOpeners.get(targetInfo.openerId);
-      if (opener?.screen?.secret) this.pendingOpeners.set(targetInfo.targetId, opener);
+      if (this.screens && opener) this.pendingOpeners.set(targetInfo.targetId, opener);
       pushBounded(
         this.openedTargets,
         { at: Date.now(), openerTargetId: targetInfo.openerId, targetId: targetInfo.targetId },
@@ -483,6 +497,7 @@ export class BrowserManager {
 
   private popupOpened(tab: Tab, parent: Tab, during: string) {
     tab.openerId = parent.id;
+    if (this.screens) joinOpener(tab, parent);
     if (parent.screen && this.screens) {
       void this.screens
         .opened(this, tab, parent)
@@ -623,10 +638,7 @@ export class BrowserManager {
 
   getTab(id: string) {
     const tab = this.tabs.get(id.trim());
-    if (tab && !tab.page.isClosed()) {
-      if (hiddenTab(tab) && agentWork()) throw new ToolError(SECRET_TAB);
-      return tab;
-    }
+    if (tab && !tab.page.isClosed()) return tab;
     const open = this.listTabs()
       .filter((candidate) => !hiddenTab(candidate))
       .map(
@@ -650,12 +662,21 @@ export class BrowserManager {
     openedBy: "agent" | "owner" = "agent",
     place: TabPlace = {},
   ) {
+    if (openedBy === "agent" && place.address) checkNavigation(this, place.address);
     const endWork = this.beginWork(owner);
     let release: (() => void) | undefined;
     try {
       const shared = await this.ensureContext(browser);
       const context =
         browser === "agents" ? await this.cookies.contextFor(shared, owner, place) : shared;
+      if (
+        this.screens &&
+        context === shared &&
+        browser === "agents" &&
+        place.address &&
+        /^https?:/i.test(place.address)
+      )
+        await finishVisits(shared, this.config.dataDir);
       release = this.cookies.hold(context);
       const blank =
         browser === "agents"
@@ -698,6 +719,15 @@ export class BrowserManager {
   handOver(tab: Tab, owner: string) {
     tab.owner = owner;
     this.cookies.handOver(tab, owner);
+  }
+
+  agentContext(context: BrowserContext) {
+    if (this.screens) agentWork()?.reach(this, context);
+    return context;
+  }
+
+  agentProfile(context: BrowserContext) {
+    if (this.screens) agentWork()?.reach(this, context.browser() ?? context);
   }
 
   async contextFor(owner: string, address: string) {
@@ -835,6 +865,8 @@ export class BrowserManager {
     }
     if (tab.page.isClosed()) return;
     try {
+      if (tab.screen?.secret && tab.browser === "agents" && context === this.lives.agents.context)
+        await finishVisits(context, this.config.dataDir);
       const closed = await withDeadline(tab.page.close(), CLOSE_TIMEOUT_MS);
       if (closed === TIMED_OUT)
         throw new ToolError(
@@ -954,7 +986,7 @@ export class BrowserManager {
   async closeIdleOrphans(now = Date.now()) {
     const idle = this.listTabs().filter(
       (tab) =>
-        !hiddenTab(tab) &&
+        !closedToAgents(tab) &&
         tab.owner === ORPHANED_OWNER &&
         now - Math.max(tab.orphanedAt ?? 0, tab.lastUsedAt) > ORPHAN_IDLE_MS,
     );
@@ -1088,7 +1120,9 @@ export class BrowserManager {
   private unissued(tab: Tab, ref: string): never {
     if (tab.snapshotLoads !== undefined && tab.snapshotLoads !== tab.loads)
       throw refFromEarlierPage(tab, ref);
-    const givers = this.listTabs().filter((other) => other !== tab && other.refs.has(ref));
+    const givers = this.listTabs().filter(
+      (other) => other !== tab && !closedToAgents(other) && other.refs.has(ref),
+    );
     const giver = givers.length === 1 ? givers[0] : undefined;
     throw new ToolError(
       `Ref ${ref} is not in the latest snapshot of tab ${tab.id}${giver ? `; it came from a snapshot of tab ${giver.id}` : ""}.`,
@@ -1172,10 +1206,10 @@ function survivesEnd(tab: Tab) {
 }
 
 export function checkAgentClose(tab: Tab) {
-  if (hiddenTab(tab)) throw new ToolError(SECRET_TAB);
+  const reason = refusal(tab);
+  if (reason) throw new ToolError(reason);
   if (tab.screen?.kept)
     throw new ToolError("The owner kept this tab open. Only the owner may close it.");
-  if (tab.screen?.holder) throw new ToolError("The owner has this tab in hand.");
 }
 
 function orphanTab(tab: Tab) {
@@ -1186,7 +1220,7 @@ function orphanTab(tab: Tab) {
 function isBlankForAnyone(tab: Tab) {
   return (
     (tab.owner === UNCLAIMED_OWNER || tab.owner === ORPHANED_OWNER) &&
-    !hiddenTab(tab) &&
+    !closedToAgents(tab) &&
     !tab.page.isClosed() &&
     tab.page.url() === "about:blank"
   );

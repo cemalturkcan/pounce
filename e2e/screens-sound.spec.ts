@@ -395,3 +395,39 @@ test("a new listener replaces a disconnected capture document", async () => {
   expect(await peer.hear(first)).toEqual([750]);
   expect(await peer.listen(first, false)).toMatchObject({ kind: "done" });
 });
+
+test("a script cannot obtain the sound worker", async () => {
+  const peer = connect();
+  expect(await peer.listen(first, true)).toMatchObject({ kind: "done" });
+  try {
+    const result = await harness.call("run_script", {
+      code: 'return context.serviceWorkers().filter(w=>w.url().startsWith("chrome-extension:")).length',
+    });
+    expect(result.structured?.value).toBe(0);
+  } finally {
+    await peer.listen(first, false);
+  }
+});
+
+test("the sound worker has no debugger", async () => {
+  const peer = connect();
+  expect(await peer.listen(first, true)).toMatchObject({ kind: "done" });
+  try {
+    expect(await soundWorker().evaluate("typeof chrome.debugger")).toBe("undefined");
+  } finally {
+    await peer.listen(first, false);
+  }
+});
+
+test("listening never opens the extension's capture page to agents", async () => {
+  const peer = connect();
+  expect(await peer.listen(first, true)).toMatchObject({ kind: "done" });
+  try {
+    const url = soundExtension(harness.config.dataDir).url + "capture.html";
+    const result = await harness.call("navigate", { url });
+    expect(result.isError).toBe(true);
+    expect(result.text).toMatch(/browser pages/i);
+  } finally {
+    await peer.listen(first, false);
+  }
+});

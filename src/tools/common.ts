@@ -1,4 +1,4 @@
-import { hiddenTab, SECRET_TAB } from "../screens/closed-tabs.ts";
+import { refusal } from "../screens/closed-tabs.ts";
 import type { AnySchema } from "@modelcontextprotocol/sdk/server/zod-compat.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
@@ -6,7 +6,7 @@ import { type BrowserManager, DRAW_WAIT_MS } from "../browser/manager.ts";
 import { explainPolicyBlock } from "../browser/chrome-policy.ts";
 import { untilAborted } from "../shared/async.ts";
 import { describeError, ToolError } from "../shared/errors.ts";
-import { AgentWork, INTERRUPTED, OWNER_HAS_TAB } from "../screens/holder.ts";
+import { AgentWork, INTERRUPTED } from "../screens/holder.ts";
 import type { JobRunner } from "../script/jobs.ts";
 import { type Logger, newRequestId, summarizeInput } from "../log/logger.ts";
 import {
@@ -264,8 +264,10 @@ export function defineTool<
         ...(tabId ? [tabId] : []),
       ];
       const targets = ids.flatMap((id) => deps.manager.peekTab(id) ?? []);
-      if (targets.some(hiddenTab)) return rejected(SECRET_TAB);
-      if (targets.some((target) => target.screen?.holder)) return rejected(OWNER_HAS_TAB);
+      for (const target of targets) {
+        const reason = refusal(target);
+        if (reason) return rejected(reason);
+      }
       const unfinished = [...(fields?.tabs ?? []), ...(tabId ? [tabId] : [])]
         .flatMap((id) => deps.manager.peekTab(id) ?? [])
         .find((target) => beingRestored(target) && !(target.dialog && spec.runsWithDialog));
