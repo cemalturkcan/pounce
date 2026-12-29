@@ -24,8 +24,9 @@ export function watchPage(report: (text: string) => void, channel: string) {
   type Report = Told | { ask: number; asks: Asks } | { ended: number | undefined } | { used: true };
   const DATES = ["date", "datetime-local", "month", "time", "week"] as const;
   const WEB = /^(https?|about|blob|data|javascript|file|ftp|filesystem|view-source|chrome.*):$/;
-  const NO_VALUE = new Set(["button", "file", "image", "reset", "submit"]);
+  const NO_VALUE = new Set(["button", "image", "reset", "submit"]);
   let last = 0;
+  let clicked: EventTarget | undefined;
   let picker: Picker | undefined;
   let watching: ReturnType<typeof setInterval> | undefined;
   const tell = (message: Report) => report(JSON.stringify(message));
@@ -66,7 +67,8 @@ export function watchPage(report: (text: string) => void, channel: string) {
     },
     fieldOf: (event: Event) => event.composedPath()[0],
     takesValue(target: EventTarget | null | undefined) {
-      if (target instanceof HTMLInputElement) return !NO_VALUE.has(target.type);
+      if (target instanceof HTMLInputElement)
+        return target.type === "file" ? target !== clicked : !NO_VALUE.has(target.type);
       return (
         target instanceof HTMLSelectElement ||
         target instanceof HTMLTextAreaElement ||
@@ -80,27 +82,6 @@ export function watchPage(report: (text: string) => void, channel: string) {
     const label = field instanceof Element ? field.closest("label")?.control : undefined;
     if (event.isTrusted && (look.takesValue(field) || look.takesValue(label))) tell({ used: true });
   }
-
-  let standing = new WeakSet<EventTarget>();
-  const stood = (event: Event) => {
-    if (event.target && standing.has(event.target)) event.preventDefault();
-  };
-  for (const type of ["mousedown", "keydown", "click"])
-    window.addEventListener(
-      type,
-      (event) => {
-        if (!event.isTrusted) return;
-        standing = new WeakSet();
-        for (const root of event.composedPath()) {
-          if (!(root instanceof Document || root instanceof ShadowRoot)) continue;
-          for (const field of root.querySelectorAll("input[type=file]")) {
-            standing.add(field);
-            field.addEventListener(`${channel}-stood`, stood);
-          }
-        }
-      },
-      true,
-    );
 
   function openList(field: HTMLSelectElement) {
     const options = [...field.options].filter(
@@ -230,6 +211,7 @@ export function watchPage(report: (text: string) => void, channel: string) {
     "click",
     (event) => {
       const field = look.fieldOf(event);
+      clicked = field;
       if (field instanceof HTMLInputElement) {
         const wanted = field.type === "color" ? navigator.userActivation.isActive : event.isTrusted;
         if (wanted && openPicker(field)) event.preventDefault();

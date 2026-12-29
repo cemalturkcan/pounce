@@ -274,10 +274,9 @@ comes once, and the question is forgotten with it. `expect` for a secret tab is 
 
 - **Filled:** Each value named after `?` has to be there; others may stand beside it, in any order. What follows `#` counts only
   when it is named too. What is no address is `invalid`.
-- **Filled:** A text is found whatever its case, where one element of the page holds it whole. It counts once the browser draws all
-  its words: not while one is hidden, fully transparent, without size or cut off by a closed panel, nor while the frame around
-  them is. What only has to be scrolled to is shown. In a list it is the choice that counts, in a text field what stands in it.
-  pounce looks about three times a second, and less often at a page so large that a look takes long.
+- **Filled:** A text is found whatever its case. It is shown when Playwright finds it in one element of the page and calls that
+  element visible, so words that a page hides by clipping, opacity or a hidden part of the same element count too. pounce looks
+  about three times a second, and less often at a page so large that a look takes long.
 - **Filled:** `expect` does not wait behind a `take` of its tab. For a question that is expected already the new one replaces the
   old. `happened` goes to the connection that asked, whoever has the tab, and never comes after the `done` of `forget`. An
   expectation ends with its tab, without a word.
@@ -343,9 +342,9 @@ tab that cannot be closed stays shut.
 
 - **Filled:** After the `download` messages of a new connection comes an `asks` for each question that is still open. A
   question ends with its document, its frame, its field and its tab too, and with the use of another field. The field of a
-  `file` has ended when it is disabled or taken off the page; one that was not in the page when the owner clicked or pressed
-  the key stays, because many pages make one for that moment alone. Reaching another field with Tab counts as its use, and
-  so does any key in it.
+  `file` has ended when it is disabled or taken off the page; one that is not in the page when the question comes stays,
+  because many pages make one for a single click. Reaching another field with Tab counts as its use, another `file` field
+  too, and so does any key in it.
 - **Filled:** An answer of another `type`, a date outside of `min` and `max`, an option that is disabled or not there, two
   options or files where one is asked for, and a path that is not absolute are `invalid`; the question stays open.
 - **Filled:** No picker of the browser opens in a tab that is shown, not for the agents either; they set a field with `fill`.

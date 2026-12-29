@@ -224,15 +224,12 @@ export class Asks {
   private async file(tab: Tab, chooser: FileChooser) {
     const use = this.use(tab);
     const element = chooser.element();
-    const { accept, folder, placed } = await element.evaluate(
-      (field, stood) => ({
-        ...(field instanceof HTMLInputElement
-          ? { accept: field.accept, folder: field.webkitdirectory }
-          : { accept: "", folder: false }),
-        placed: !field.dispatchEvent(new Event(stood, { cancelable: true })),
-      }),
-      `${CHANNEL}-stood`,
-    );
+    const { accept, folder, placed } = await element.evaluate((field) => ({
+      ...(field instanceof HTMLInputElement
+        ? { accept: field.accept, folder: field.webkitdirectory }
+        : { accept: "", folder: false }),
+      placed: field.isConnected,
+    }));
     const stays = () =>
       element
         .evaluate(

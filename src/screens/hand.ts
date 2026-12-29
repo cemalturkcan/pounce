@@ -7,7 +7,6 @@ import {
   type ScreenContext,
   type Send,
 } from "./request.ts";
-import { showsWords } from "./shown-words.ts";
 
 type Expect = RequestOf<"expect">;
 
@@ -47,7 +46,9 @@ class Expected {
       const wanted = URL.parse(when.address);
       if (!wanted) throw new ScreenError("invalid", "This is no address.");
       this.holds = (frame) => frame === tab.page.mainFrame() && addressHolds(wanted, frame.url());
-    } else this.holds = (frame) => showsWords(frame, when.text);
+    } else
+      this.holds = (frame) =>
+        frame.getByText(when.text).filter({ visible: true }).first().isVisible();
     tab.page.on("framenavigated", this.lookAnew);
     tab.page.once("close", this.end);
     this.timer = setInterval(() => {

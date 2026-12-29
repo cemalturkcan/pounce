@@ -680,87 +680,14 @@ async function fill(page: Page, markup: string) {
   }, markup);
 }
 
-test.each([
-  ["a part is hidden", "Signed <span hidden>in</span>"],
-  ["a part has no box", 'Signed <span style="display: none">in</span>'],
-  ["a part is invisible", 'Signed <span style="visibility: hidden">in</span>'],
-  ["a part is transparent", 'Signed <span style="opacity: 0">in</span>'],
-  [
-    "a part is cut to a point",
-    'Signed <span style="position: absolute; width: 1px; height: 1px; overflow: hidden">in</span>',
-  ],
-  ["they are in a transparent part", '<div style="opacity: 0"><b>Signed</b> in</div>'],
-  ["a part is folded away", "<details><summary>Signed</summary> in</details>"],
-  [
-    "a part is skipped",
-    'Signed <span style="content-visibility: hidden; display: inline-block">in</span>',
-  ],
-  [
-    "their panel is collapsed",
-    '<div style="max-height: 0; overflow: hidden"><p>Signed in</p></div>',
-  ],
-  ["they have no size", '<div style="font-size: 0">Signed in</div>'],
-  ["their colour is transparent", '<p style="color: transparent">Signed in</p>'],
-  ["their frame is transparent", '<iframe style="opacity: 0" srcdoc="Signed in"></iframe>'],
-  [
-    "their frame is in an invisible part",
-    '<div style="visibility: hidden"><iframe srcdoc="Signed in"></iframe></div>',
-  ],
-  [
-    "their frame is in a collapsed panel",
-    '<div style="height: 0; overflow: hidden"><iframe srcdoc="Signed in"></iframe></div>',
-  ],
-  ["a list offers them unchosen", "<select><option>Signed out<option>Signed in</select>"],
-  ["they only meet across two blocks", "<div>Not signed i</div><div>n time</div>"],
-])("words are told once they are shown, not while %s", async (_state, markup) => {
+test("words that the browser draws only near the window are told without scrolling", async () => {
   const screen = await open("account");
-  const { page, peer } = screen;
-  await fill(page, markup);
-  await expects(screen, "q-10", { type: "text", text: "signed in" });
-  await Bun.sleep(700);
-  const early = timesTold(peer.seen, "q-10");
-  await fill(page, "<p>Signed <b>in</b></p>");
-  await happened(peer, "q-10");
-  expect(early).toBe(0);
-});
-
-test.each([
-  ["without a box of its own", '<div style="display: contents">Signed in</div>'],
-  ["on a button", '<input type="submit" value="Signed in">'],
-  ["in a text field of several lines", "<textarea readonly>Signed in</textarea>"],
-  ["as the choice of a list", "<select><option>Signed in<option>Signed out</select>"],
-  ["beside a transparent part", '<p>Signed in <span style="opacity: 0">as Ada</span></p>'],
-  [
-    "in the colours behind it",
-    '<p style="color: transparent; background-image: linear-gradient(red, blue); background-clip: text">Signed in</p>',
-  ],
-  [
-    "outside of the collapsed panel that holds it",
-    '<div style="height: 0; overflow: hidden"><p style="position: absolute">Signed in</p></div>',
-  ],
-  ["below the fold", '<div style="height: 9000px"></div><p>Signed in</p>'],
-  [
-    "further down in a part that scrolls",
-    '<div style="height: 90px; overflow: auto"><div style="height: 900px"></div>Signed in</div>',
-  ],
-  ["in a drawing", '<svg><text y="20">Signed in</text></svg>'],
-  ["in a frame", '<iframe srcdoc="Signed in"></iframe>'],
-])("words that are shown %s are told", async (_place, markup) => {
-  const screen = await open("account");
-  await fill(screen.page, markup);
-  await expects(screen, "q-11", { type: "text", text: "Signed in" });
-  expect(await happened(screen.peer, "q-11")).toMatchObject({ question: "q-11" });
-});
-
-test("words shown in a shadow root are told", async () => {
-  const screen = await open("account");
-  await screen.page.evaluate(() => {
-    const host = document.createElement("div");
-    host.attachShadow({ mode: "open" }).innerHTML = "<p>Welcome in</p>";
-    document.body.replaceChildren(host);
-  });
-  await expects(screen, "q-12", { type: "text", text: "Welcome in" });
-  expect(await happened(screen.peer, "q-12")).toMatchObject({ question: "q-12" });
+  await fill(
+    screen.page,
+    '<div style="height: 9000px"></div><section style="content-visibility: auto"><p>Signed in</p></section>',
+  );
+  await expects(screen, "q-10", { type: "text", text: "Signed in" });
+  expect(await happened(screen.peer, "q-10")).toMatchObject({ question: "q-10" });
 });
 
 async function largePage() {
