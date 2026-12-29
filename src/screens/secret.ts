@@ -17,7 +17,7 @@ export async function secret(
   tab.page.once("close", cancel);
   try {
     await untilAborted(
-      stopAgents(tab, manager, barrier.signal),
+      stopAgents(tab, "group", barrier.signal),
       barrier.signal,
       () => new ScreenError("cancelled", "The tab is closing."),
     );

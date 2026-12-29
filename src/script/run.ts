@@ -25,9 +25,11 @@ import type { AskAdapterSource } from "../ask/adapter-source.ts";
 import { CheckedRefs, type GivenRefs } from "./checked-refs.ts";
 import { mainWorldMember } from "./main-world.ts";
 import { OwnerAccess } from "./owner-access.ts";
+import { PageEvents } from "./page-events.ts";
+import { reachShared } from "./shared-reach.ts";
 import { callMember, kindOf, ScriptHost, type ScriptOutcome, ThrownByScript } from "./host.ts";
 import { z } from "zod";
-import { isObject, isText, scriptFrames, wireError } from "./wire.ts";
+import { isText, scriptFrames, wireError } from "./wire.ts";
 import { dialogStatus } from "../browser/dialogs.ts";
 
 export type ScriptDeps = {
@@ -136,7 +138,8 @@ export async function runScript(
   options: ScriptOptions = {},
 ): Promise<ScriptResult> {
   const { manager, store, secrets, redactor } = deps;
-  const ownerAccess = new OwnerAccess(manager);
+  const events = new PageEvents(manager);
+  const ownerAccess = new OwnerAccess(manager, events);
   const refs = new CheckedRefs(manager, options.given ?? manager.givenRefs());
   const context = tab?.page.context() ?? (await manager.ensureContext("agents"));
   const scriptContext = <Owner extends object>(object: Owner) => {
@@ -321,15 +324,6 @@ export async function runScript(
       replacement: (object, method) => {
         const ownerContext = manager.ownerContext;
         const allowed = ownerAccess.replacement(object, method);
-        if (manager.screens && (method === "startTracing" || method === "stopTracing")) {
-          const browser = manager.agentsBrowser;
-          if (object === browser && browser)
-            return async (...args: unknown[]) => {
-              const result = await callMember(browser, method, args);
-              noteTrace(browser, method === "startTracing");
-              return result;
-            };
-        }
         const browserContext = scriptContext(object);
         if (browserContext && (manager.screens || browserContext === ownerContext)) {
           if (method === "pages")
@@ -340,25 +334,21 @@ export async function runScript(
                   ? !closedToAgents(candidate) && !beingRestored(candidate)
                   : !manager.screens && object !== ownerContext;
               });
-          if (
-            manager.screens &&
-            ![
-              "newPage",
-              "request",
-              "addCookies",
-              "grantPermissions",
-              "clearPermissions",
-              "newCDPSession",
-            ].includes(method)
-          ) {
-            const browser = browserContext.browser();
-            work.reach(manager, method === "browser" && browser ? browser : browserContext);
-            if (method === "serviceWorkers")
-              return () =>
-                browserContext.serviceWorkers().filter((worker) => !internalAddress(worker.url()));
-          }
         }
         if (manager.screens) {
+          const browser = manager.agentsBrowser;
+          const shared = browserContext ?? (object === browser ? browser : undefined);
+          const listen = shared && reachShared({ manager, work, events }, shared, method, allowed);
+          if (listen) return listen;
+          if (browserContext && method === "serviceWorkers")
+            return () =>
+              browserContext.serviceWorkers().filter((worker) => !internalAddress(worker.url()));
+          if (object === browser && (method === "startTracing" || method === "stopTracing"))
+            return async (...args: unknown[]) => {
+              const result = await callMember(browser, method, args);
+              noteTrace(browser, method === "startTracing");
+              return result;
+            };
           if (method === "storageState" && !browserContext) {
             const requestContext = manager.agentsBrowser
               ?.contexts()
@@ -366,10 +356,8 @@ export async function runScript(
             if (requestContext) work.reach(manager, requestContext);
           }
           if (method === "newCDPSession" && browserContext)
-            return (page) =>
-              sessions.attach(browserContext, isObject(page) ? manager.tabOf(page) : undefined);
-          const browser = manager.agentsBrowser;
-          if (method === "newBrowserCDPSession" && object === browser && browser)
+            return (page) => sessions.attach(browserContext, page);
+          if (method === "newBrowserCDPSession" && object === browser)
             return () => sessions.browser(browser);
           if (method === "send") return sessions.sender(object);
           if (method === "addInitScript")
@@ -397,6 +385,8 @@ export async function runScript(
           return () => openTab(undefined, "agents", browserContext);
         const ownerTab = manager.tabOf(object);
         if (manager.screens && ownerTab) {
+          const listen = events.member(object, method);
+          if (listen) return listen;
           if (method === "goBack" || method === "goForward")
             return async (...args: unknown[]) => {
               await hasHistoryEntry(manager, ownerTab, method === "goBack" ? "back" : "forward");
@@ -511,6 +501,7 @@ export async function runScript(
     });
     await sessions.release();
     await host.release();
+    events.release();
     await ownerAccess.release();
     work.end();
   }

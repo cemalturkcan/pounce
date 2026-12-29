@@ -1,11 +1,9 @@
 import { watchPersonalTabs, openAccountTab, openPersonalTab } from "../screens/owner-tabs.ts";
 import { hasOtherWindow, nativeTab } from "../screens/window.ts";
 import {
-  checkingOpener,
   closedToAgents,
   closePopups,
   hiddenTab,
-  relatedTabs,
   refusal,
   checkNavigation,
   internalAddress,
@@ -13,6 +11,7 @@ import {
 import type { ScreenTabs } from "../screens/tabs.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Browser, BrowserContext, Dialog, Frame, Locator, Page } from "playwright-core";
+import { BrowsingGroups } from "./browsing-groups.ts";
 import { guardDocuments } from "./guard-documents.ts";
 import type { Config, Engine } from "../config/config.ts";
 import { inSequence, repeatUntil, TIMED_OUT, withDeadline } from "../shared/async.ts";
@@ -286,6 +285,7 @@ export class BrowserManager {
     const browser = context.browser();
     if (browser) {
       const session = await this.browserCDPSession(browser);
+      life.groups.follow(session);
       const families = await TargetFamilies.watch(session, (id) =>
         this.listTabs().find((tab) => tab.targetId === id),
       );
@@ -390,6 +390,7 @@ export class BrowserManager {
     life.context = undefined;
     life.starting = undefined;
     life.windowId = undefined;
+    life.groups = new BrowsingGroups();
     if (this.shuttingDown) life.windowClosed = false;
     for (const tab of this.tabs.values())
       if (tab.browser === life.name) this.onClose(tab, "browser_ended");
@@ -438,7 +439,6 @@ export class BrowserManager {
       dialogWatchers: new Set(),
     };
     const url = page.url();
-    if (this.screens && !this.openingBehind.has(url)) checkingOpener(tab, true);
     this.tabs.set(tab.id, tab);
     this.byPage.set(page, tab);
     if (this.screens && life.name === "agents")
@@ -472,8 +472,10 @@ export class BrowserManager {
     }
     if (url.startsWith(BEHIND_MARKER)) {
       const opened = this.openingBehind.get(url);
-      if (opened) opened(tab);
-      else {
+      if (opened) {
+        if (this.screens) tab.birth = this.settleAlone(tab, life, identifying);
+        opened(tab);
+      } else {
         tab.closingByTool = true;
         void page.close().catch(() => undefined);
       }
@@ -483,33 +485,39 @@ export class BrowserManager {
     const running = new Map(
       [...this.tabs.values()].map((candidate) => [candidate, [...candidate.actions]]),
     );
-    void page
-      .opener()
-      .then(async (opener) => {
-        let parent = opener ? this.byPage.get(opener) : undefined;
-        if (!parent && this.screens && this.pendingOpeners.size) {
-          await identifying;
-          if (!tab.targetId) return;
-          parent = this.pendingOpeners.get(tab.targetId);
-        }
-        if (!parent && this.screens && life.name === "agents") {
-          await identifying;
-          await nativeTab(this, tab);
-        }
-        if (this.screens && parent && closedToAgents(parent)) {
-          await identifying;
-          await relatedTabs(this, tab);
-        }
-        checkingOpener(tab, false);
-        const first = tab.documents[0];
-        if (first && !first.url && !parent?.screen?.secret) first.url = page.url();
-        if (parent && tab.owner === UNCLAIMED_OWNER) tab.owner = parent.owner;
-        if (!parent) return;
-        this.popupOpened(tab, parent, runningActions(parent.id, running.get(parent) ?? []));
-      })
-      .catch(() => undefined);
-
+    const birth = this.settleBirth(tab, life, identifying, running).catch(() => undefined);
+    if (this.screens) tab.birth = birth;
     return tab;
+  }
+
+  private async settleAlone(tab: Tab, life: BrowserLife, identifying: Promise<void>) {
+    await identifying;
+    if (!tab.targetId) return;
+    life.groups.join(tab, tab.targetId);
+    tab.birth = undefined;
+  }
+
+  private async settleBirth(
+    tab: Tab,
+    life: BrowserLife,
+    identifying: Promise<void>,
+    running: ReadonlyMap<Tab, TabAction[]>,
+  ) {
+    const opener = await tab.page.opener();
+    let parent = opener ? this.byPage.get(opener) : undefined;
+    if (this.screens) {
+      tab.group = parent?.group?.add(tab);
+      await identifying;
+      if (tab.targetId) parent ??= this.pendingOpeners.get(tab.targetId);
+      if (!parent && life.name === "agents") await nativeTab(this, tab);
+      if (tab.targetId) life.groups.join(tab, tab.targetId);
+      if (!tab.group) return;
+      tab.birth = undefined;
+    }
+    const first = tab.documents[0];
+    if (first && !first.url && !parent?.screen?.secret) first.url = tab.page.url();
+    if (parent && tab.owner === UNCLAIMED_OWNER) tab.owner = parent.owner;
+    if (parent) this.popupOpened(tab, parent, runningActions(parent.id, running.get(parent) ?? []));
   }
 
   private popupOpened(tab: Tab, parent: Tab, during: string) {
@@ -548,6 +556,7 @@ export class BrowserManager {
 
   private onClose(tab: Tab, reason?: CloseReason) {
     if (!this.tabs.delete(tab.id)) return;
+    tab.group?.delete(tab);
     const told = reason ?? tab.closeReason;
     if (tab.screen && told) this.screens?.closed(tab, told);
     else if (tab.screen) void this.closeSeen(tab);
@@ -762,6 +771,7 @@ export class BrowserManager {
     if (!browser) {
       if (name === "owner") throw new ToolError("The owner's browser ended.");
       const tab = this.adopt(await context.newPage(), life);
+      await tab.birth;
       tab.owner = owner;
       return tab;
     }
@@ -789,6 +799,7 @@ export class BrowserManager {
           `The new tab did not open within ${ACTION_TIMEOUT_MS / 1000} s.`,
           "Try again; tabs shows the tabs that are open.",
         );
+      await tab.birth;
       if (name === "owner") {
         try {
           life.checkWindow();

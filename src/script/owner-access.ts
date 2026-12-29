@@ -6,12 +6,12 @@ import {
   type BrowserManager,
   NAVIGATION_TIMEOUT_MS,
 } from "../browser/manager.ts";
-import { beingRestored, type Tab } from "../browser/tab.ts";
-import { closedToAgents, openerKnown } from "../screens/closed-tabs.ts";
+import type { Tab } from "../browser/tab.ts";
 import { TIMED_OUT, withDeadline } from "../shared/async.ts";
 import { ToolError } from "../shared/errors.ts";
 import { callMember, kindOf, memberOf } from "./host.ts";
-import { type Callable, isCallable, isObject, isText } from "./wire.ts";
+import type { PageEvents } from "./page-events.ts";
+import { type Callable, isObject } from "./wire.ts";
 
 const words = (text: string) => text.trim().split(/\s+/);
 
@@ -127,10 +127,6 @@ const NAMED = new Map([
 ]);
 
 const COMMON = new Set(["toString"]);
-const ADDING = new Set(["on", "once", "addListener", "prependListener"]);
-const REMOVING = new Set(["off", "removeListener"]);
-
-const waitOptions = z.object({ predicate: z.custom<Callable<unknown>>(isCallable).optional() });
 
 const viewport = z.object({ width: z.number(), height: z.number() });
 
@@ -147,17 +143,16 @@ const RESTORE_WAIT_MS = 2000;
 
 type Undo = () => Promise<void>;
 
-type Listener = { event: string; given: unknown; heard: Callable<unknown> };
-
 export class OwnerAccess {
   private readonly manager: BrowserManager;
   private readonly reached = new WeakSet<object>();
-  private readonly listeners: Listener[] = [];
+  private readonly events: PageEvents;
   private readonly display = Symbol("script");
   private readonly resets = new Map<Tab, Map<string, Undo>>();
 
-  constructor(manager: BrowserManager) {
+  constructor(manager: BrowserManager, events: PageEvents) {
     this.manager = manager;
+    this.events = events;
   }
 
   covers<Value extends object>(value: Value) {
@@ -198,7 +193,7 @@ export class OwnerAccess {
         `${kind}.${method} is not open to scripts in the owner's browser.`,
         "Use the agents' browser for this action, or openTab(url, 'owner') for another account page.",
       );
-    if (owner === this.manager.ownerContext) return this.contextMember(method);
+    if (owner === this.manager.ownerContext) return this.events.member(owner, method, this.hears);
     if (method === "goto")
       return async (...args) => {
         await checkAddress("owner", z.string().parse(args[0]));
@@ -218,7 +213,7 @@ export class OwnerAccess {
     if (method === "opener")
       return async () => {
         const opener = await page.opener();
-        return opener && this.openPage(opener) ? opener : null;
+        return opener && this.events.opens(opener) ? opener : null;
       };
     const reset = this.resetFor(tab, method);
     if (!reset) return undefined;
@@ -250,11 +245,6 @@ export class OwnerAccess {
     }
   }
 
-  private openPage<Candidate extends object>(page: Candidate) {
-    const tab = this.manager.tabOf(page);
-    return tab !== undefined && !closedToAgents(tab) && !beingRestored(tab);
-  }
-
   private pageOf<Payload extends object>(payload: Payload) {
     if (kindOf(payload) === "Page") return payload;
     const frame = callMember(payload, "frame", []);
@@ -262,80 +252,18 @@ export class OwnerAccess {
     return isObject(page) ? page : undefined;
   }
 
-  private hears<Payload>(event: string, payload: Payload) {
+  private readonly hears = <Payload>(event: string, payload: Payload) => {
     if (event === "close") return true;
     if (!isObject(payload)) return false;
     try {
       const page = this.pageOf(payload);
-      return page !== undefined && this.openPage(page);
+      return page !== undefined && this.events.opens(page);
     } catch {
       return false;
     }
-  }
-
-  private async hearsPage<Candidate>(page: Candidate) {
-    if (!isObject(page)) return false;
-    await Promise.resolve();
-    const tab = this.manager.tabOf(page);
-    if (tab) await openerKnown(tab);
-    return this.openPage(page);
-  }
-
-  private contextMember(method: string): Callable<unknown> | undefined {
-    const context = this.manager.ownerContext;
-    if (!context) return undefined;
-    if (ADDING.has(method))
-      return (event, given) => {
-        if (!isText(event) || !isCallable(given)) return context;
-        const listener: Listener = {
-          event,
-          given,
-          heard: (payload) => {
-            const deliver = () => {
-              if (!this.listeners.includes(listener)) return;
-              if (method === "once") this.drop(listener);
-              void given(payload);
-            };
-            if (event === "page") void this.hearsPage(payload).then((heard) => heard && deliver());
-            else if (this.hears(event, payload)) deliver();
-          },
-        };
-        this.listeners.push(listener);
-        const adding = method === "prependListener" ? method : "on";
-        callMember(context, adding, [event, listener.heard]);
-        return context;
-      };
-    if (REMOVING.has(method))
-      return (event, given) => {
-        const listener = this.listeners.findLast(
-          (candidate) => candidate.event === event && candidate.given === given,
-        );
-        if (listener) this.drop(listener);
-        return context;
-      };
-    if (method === "waitForEvent")
-      return (event, given) => {
-        const options = isCallable(given) ? { predicate: given } : (given ?? {});
-        const wanted = waitOptions.parse(options).predicate;
-        const name = z.string().parse(event);
-        const predicate = async <Payload>(payload: Payload) => {
-          const heard = name === "page" ? await this.hearsPage(payload) : this.hears(name, payload);
-          return heard && (!wanted || Boolean(await wanted(payload)));
-        };
-        return callMember(context, method, [name, { ...options, predicate }]);
-      };
-    return undefined;
-  }
-
-  private drop(listener: Listener) {
-    const at = this.listeners.indexOf(listener);
-    if (at >= 0) this.listeners.splice(at, 1);
-    const context = this.manager.ownerContext;
-    if (context) callMember(context, "removeListener", [listener.event, listener.heard]);
-  }
+  };
 
   async release() {
-    for (const listener of this.listeners.splice(0)) this.drop(listener);
     const resets = [...this.resets];
     this.resets.clear();
     await Promise.all(resets.map(([tab, undos]) => this.restore(tab, [...undos.values()])));

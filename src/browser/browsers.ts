@@ -3,6 +3,7 @@ import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import type { Config } from "../config/config.ts";
 import { ToolError } from "../shared/errors.ts";
+import { BrowsingGroups } from "./browsing-groups.ts";
 import { ConsoleHookScript, consoleHookMode } from "./page-hooks.ts";
 import { isLocalNetworkHost, ProfileSettings } from "./profile-settings.ts";
 
@@ -19,6 +20,7 @@ export class BrowserLife {
   launches = 0;
   windowClosed = false;
   windowId?: number;
+  groups = new BrowsingGroups();
   readonly otherProfileDir: string;
 
   constructor(name: BrowserName, config: Config) {

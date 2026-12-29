@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { repeatUntil } from "../src/shared/async.ts";
 import type { Tab } from "../src/browser/tab.ts";
+import type { Job } from "../src/script/jobs.ts";
 import { soundExtension } from "../src/screens/extension/index.ts";
 import { startMcpHarness, useMcpHarness, type McpHarness } from "../tests/mcpHarness.ts";
 import { startFixture, type Fixture } from "./fixture.ts";
@@ -13,6 +14,7 @@ const harness = useMcpHarness({
 });
 let fixture: Fixture;
 let stop: (() => void) | undefined;
+const plain = useMcpHarness({ name: "screen-access-plain" });
 
 beforeAll(async () => {
   fixture = await startFixture();
@@ -35,6 +37,13 @@ async function popup(peer: Peer, parent: Tab, source: McpHarness = harness) {
   );
   if (event.kind !== "opened") throw new Error("Missing popup");
   return source.deps.manager.getTab(event.tab.id);
+}
+
+async function logged(job: Job, line: string) {
+  await repeatUntil(async () => (job.recentLogs.includes(line) ? true : undefined), {
+    giveUp: () => job.state === "failed",
+    delayMs: () => 20,
+  });
 }
 
 async function closeAccess(peer: Peer, tab: Tab, kind: "take" | "secret") {
@@ -99,7 +108,9 @@ test("a hold cuts off the browser across cookie sets", async () => {
   const local = await open();
   try {
     await takeTab(peer, local.id, 1);
-    const result = await harness.call("run_script", { code: "return context.browser().version()" });
+    const result = await harness.call("run_script", {
+      code: "await context.browser().newBrowserCDPSession()",
+    });
     expect(result.isError).toBe(true);
     expect(result.text).toMatch(/owner/i);
   } finally {
@@ -113,7 +124,7 @@ test("a hold ends existing browser-wide work in another cookie set", async () =>
   const local = await open();
   const started = await harness.call("run_script", {
     background: true,
-    code: 'context.browser().version();log("running");await new Promise(()=>{})',
+    code: 'await context.browser().newBrowserCDPSession();log("running");await new Promise(()=>{})',
   });
   const job = harness.deps.jobs.get(String(started.structured?.jobId));
   try {
@@ -460,6 +471,21 @@ const continued = {
         include: ["text"],
       }),
     ).toContain("application/pdf"),
+  ...Object.fromEntries(
+    [
+      'const opened = context.waitForEvent("page"); await (await openTab(page.url())).close(); await opened',
+      'const opened = Promise.withResolvers(); context.on("page", opened.resolve); await (await openTab(page.url())).close(); await opened.promise',
+      "context.setDefaultTimeout(8000)",
+      "context.setDefaultNavigationTimeout(30000)",
+      "await context.setExtraHTTPHeaders({})",
+      "await context.setOffline(false)",
+      "await context.setGeolocation(null)",
+      "context.isClosed()",
+      "context.browser().version()",
+      "context.browser().isConnected()",
+      "context.browser().contexts()",
+    ].map((code) => [code, (tab: string) => harness.ok("run_script", { tab, code })]),
+  ),
   pageSession: (tab: string) =>
     harness.ok("run_script", {
       tab,
@@ -480,29 +506,58 @@ for (const [name, call] of Object.entries(continued))
     }
   });
 
-test("an earlier page request does not cancel a background script beside a hold", async () => {
-  const peer = await connectPeer(harness);
-  const held = await open();
-  const other = await open();
-  const answer = await harness.call("run_script", {
-    tab: other.id,
-    background: true,
-    code: 'await page.request.get(page.url());log("ready");await new Promise(()=>{})',
-  });
-  const job = harness.deps.jobs.get(String(answer.structured?.jobId));
-  try {
-    await repeatUntil(async () => (job.recentLogs.includes("ready") ? true : undefined), {
-      giveUp: () => job.state === "failed",
-      delayMs: () => 20,
+for (const [code, state] of [
+  ["await page.request.get(page.url())", "running"],
+  ['context.on("page", () => {})', "running"],
+  ["context.browser().version()", "running"],
+  ['context.on("request", () => {})', "cancelled"],
+  ['void context.waitForEvent("response").catch(() => {})', "cancelled"],
+] as const)
+  test("a script that ran " + code + " is " + state + " after an unrelated take", async () => {
+    const peer = await connectPeer(harness);
+    const held = await open();
+    const other = await open();
+    const answer = await harness.call("run_script", {
+      tab: other.id,
+      background: true,
+      code: code + ';log("ready");await new Promise(()=>{})',
     });
-    await closeAccess(peer, held, "take");
-    expect(job.state).toBe("running");
-  } finally {
-    await harness.call("run_script", { job: job.id, cancel: true, wait: true });
-    peer.socket.destroy();
-    await Promise.all([held.page.close(), other.page.close()]);
-  }
-});
+    const job = harness.deps.jobs.get(String(answer.structured?.jobId));
+    try {
+      await logged(job, "ready");
+      await closeAccess(peer, held, "take");
+      expect(job.state).toBe(state);
+    } finally {
+      await harness.call("run_script", { job: job.id, cancel: true, wait: true });
+      peer.socket.destroy();
+      await Promise.all([held.page.close(), other.page.close()]);
+    }
+  });
+
+for (const code of [
+  'context.on("request", () => {})',
+  'context.once("response", () => {})',
+  'context.on("console", () => {})',
+  'await context.waitForEvent("requestfinished")',
+  "await context.cookies()",
+  'await context.route("**", (route) => route.continue())',
+  'await context.exposeFunction("told", () => {})',
+  "await context.tracing.start()",
+  "await context.browser().startTracing()",
+])
+  test(code + " waits for the owner", async () => {
+    const peer = await connectPeer(harness);
+    const held = await open();
+    const other = await open();
+    try {
+      await closeAccess(peer, held, "take");
+      const result = await harness.call("run_script", { tab: other.id, code });
+      expect(result.text).toMatch(/owner/i);
+    } finally {
+      peer.socket.destroy();
+      await closePages(held, other);
+    }
+  });
 
 for (const operation of ["navigate", "close", "cookies"])
   test("an internal tab does not prevent " + operation, async () => {
@@ -591,6 +646,115 @@ for (const command of [
     }
   });
 
+const frameId = '{ frameId: (await session.send("Page.getFrameTree")).frameTree.frame.id }';
+for (const [command, params] of Object.entries({
+  "WebAuthn.enable": "{}",
+  "LayerTree.enable": "{}",
+  "IndexedDB.enable": "{}",
+  "DOMStorage.enable": "{}",
+  "CacheStorage.requestCacheNames": "{ securityOrigin: new URL(page.url()).origin }",
+  "Memory.getDOMCounters": "{}",
+  "Security.enable": "{}",
+  "Preload.enable": "{}",
+  "FedCm.enable": "{}",
+  "WebMCP.enable": "{}",
+  "DeviceAccess.enable": "{}",
+  "EventBreakpoints.disable": "{}",
+  "Console.enable": "{}",
+  "Ads.getAdMetrics": "{}",
+  "FindInPage.stop": "{}",
+  "CrashReportContext.getEntries": "{}",
+  "Storage.getStorageKey": frameId,
+  "Network.clearBrowserCache": "{}",
+}))
+  test("a page session can use " + command + " beside a hold", async () => {
+    const peer = await connectPeer(harness);
+    const held = await open();
+    const tab = await open();
+    try {
+      await closeAccess(peer, held, "take");
+      await harness.ok("run_script", {
+        tab: tab.id,
+        code:
+          "const session = await context.newCDPSession(page); await session.send(" +
+          JSON.stringify(command) +
+          ", " +
+          params +
+          ")",
+      });
+    } finally {
+      peer.socket.destroy();
+      await closePages(held, tab);
+    }
+  });
+
+for (const [command, params] of Object.entries({
+  "CacheStorage.requestCacheNames": (securityOrigin: string) => ({ securityOrigin }),
+  "CacheStorage.requestEntries": (origin: string) => ({ cacheId: origin + "/|held-cache" }),
+  "IndexedDB.requestDatabaseNames": (securityOrigin: string) => ({ securityOrigin }),
+  "DOMStorage.getDOMStorageItems": (securityOrigin: string) => ({
+    storageId: { securityOrigin, storageKey: securityOrigin + "/", isLocalStorage: true },
+  }),
+}))
+  test(command + " does not reach the site of a held tab from another site", async () => {
+    const peer = await connectPeer(harness);
+    const held = await open();
+    const tab = await open();
+    const origin = fixture.url.replace("127.0.0.1", "localhost");
+    try {
+      await held.page.goto(origin);
+      await held.page.evaluate(async () => {
+        localStorage.setItem("held-item", "held");
+        await (await caches.open("held-cache")).put("/held-entry", new Response("held"));
+        const request = indexedDB.open("held-database");
+        await new Promise((resolve) => {
+          request.onsuccess = resolve;
+        });
+        request.result.close();
+      });
+      await closeAccess(peer, held, "take");
+      const result = await harness.call("run_script", {
+        tab: tab.id,
+        code:
+          "const session = await context.newCDPSession(page); return session.send(" +
+          JSON.stringify(command) +
+          ", " +
+          JSON.stringify(params(origin)) +
+          ")",
+      });
+      expect(result.text).toMatch(/Protocol error/);
+    } finally {
+      peer.socket.destroy();
+      await closePages(held, tab);
+    }
+  });
+
+test("a page session reads the cookies while no tab of their set is closed", async () => {
+  const tab = await open();
+  try {
+    const result = await harness.call("run_script", {
+      tab: tab.id,
+      code: 'await context.addCookies([{ name: "seen", value: "yes", url: page.url() }]); const session = await context.newCDPSession(page); return (await session.send("Network.getCookies")).cookies.find((c) => c.name === "seen").value',
+    });
+    expect(result.structured?.value).toBe("yes");
+  } finally {
+    await tab.page.close();
+  }
+});
+
+test("a session can be opened for the frame of an open page", async () => {
+  const tab = await open();
+  try {
+    const result = await harness.call("run_script", {
+      tab: tab.id,
+      code: 'const session = await context.newCDPSession(page.mainFrame()); return (await session.send("Runtime.evaluate", { expression: "location.href" })).result.value',
+    });
+    expect(result.structured?.value).toBe(tab.page.url());
+  } finally {
+    await tab.page.close();
+  }
+});
+
 test("a page session checks the address before navigation", async () => {
   const tab = await open();
   try {
@@ -663,19 +827,234 @@ test("a privileged commit cannot run an agent's init script", async () => {
   }
 });
 
-test("a severed opener is no longer a group when the owner takes the popup", async () => {
+async function opensWith(peer: Peer, parent: Tab, expression: string) {
+  await harness.ok("evaluate", { tab: parent.id, expression: "void (" + expression + ")" });
+  const event = await peer.next(
+    (m) => m.kind === "opened" && m.tab.opened.by === "page" && m.tab.opened.opener === parent.id,
+  );
+  if (event.kind !== "opened") throw new Error("Missing popup");
+  return harness.deps.manager.getTab(event.tab.id);
+}
+
+const closePages = (...tabs: Tab[]) => Promise.all(tabs.map((tab) => tab.page.close()));
+
+const plainPopup = "window.w = window.open('about:blank')";
+type Cut = { opening: string; cut?: (child: Tab) => Promise<void> };
+const cuts = {
+  "it was cut off when it opened": { opening: "(" + plainPopup + ").opener = null" },
+  "it cut the way back itself": {
+    opening: plainPopup,
+    cut: (child) =>
+      child.page.evaluate(() => {
+        window.opener = null;
+      }),
+  },
+  "it went to a page with a group of its own": {
+    opening: plainPopup,
+    cut: async (child) => {
+      const url = "https://apart.example/";
+      await child.page.route(url, (r) =>
+        r.fulfill({
+          contentType: "text/html",
+          headers: { "cross-origin-opener-policy": "same-origin" },
+          body: "Apart",
+        }),
+      );
+      await child.page.goto(url);
+    },
+  },
+} satisfies { [name: string]: Cut };
+for (const kind of ["take", "secret"] as const)
+  for (const [name, { opening, cut }] of Object.entries<Cut>(cuts))
+    test(kind + " of a popup closes its opener though " + name, async () => {
+      const peer = await connectPeer(harness);
+      const root = await open();
+      const child = await opensWith(peer, root, opening);
+      try {
+        await cut?.(child);
+        await closeAccess(peer, child, kind);
+        const result = await harness.call("evaluate", {
+          tab: root.id,
+          expression: "w.document.title",
+        });
+        expect(result.text).toMatch(/related/i);
+      } finally {
+        peer.socket.destroy();
+        await closePages(root, child);
+      }
+    });
+
+for (const [how, expression] of Object.entries({
+  name: "window.open('', 'first').document.title",
+  handle: "window.sibling.document.title",
+}))
+  test("a sibling stays closed by " + how + " after their opener is gone", async () => {
+    const peer = await connectPeer(harness);
+    const root = await open();
+    const first = await opensWith(peer, root, "window.first = window.open('about:blank', 'first')");
+    const second = await opensWith(peer, root, "window.second = window.open('about:blank')");
+    try {
+      await harness.ok("evaluate", {
+        tab: root.id,
+        expression: "void (window.second.sibling = window.first)",
+      });
+      await harness.ok("tabs", { close: [root.id] });
+      await closeAccess(peer, first, "take");
+      const result = await harness.call("evaluate", { tab: second.id, expression });
+      expect(result.text).toMatch(/related/i);
+    } finally {
+      peer.socket.destroy();
+      await closePages(first, second);
+    }
+  });
+
+test("another take leaves a held popup's opener closed", async () => {
   const peer = await connectPeer(harness);
   const root = await open();
-  const child = await popup(peer, root);
+  const child = await opensWith(peer, root, "window.w = window.open('about:blank')");
+  const other = await open();
   try {
+    await closeAccess(peer, child, "take");
     await child.page.evaluate(() => {
       window.opener = null;
     });
-    await closeAccess(peer, child, "take");
-    await harness.ok("snapshot", { tab: root.id });
+    await takeTab(peer, other.id, 2);
+    const result = await harness.call("evaluate", { tab: root.id, expression: "w.document.title" });
+    expect(result.text).toMatch(/related/i);
   } finally {
     peer.socket.destroy();
-    await Promise.all([root.page.close(), child.page.close()]);
+    await closePages(root, child, other);
+  }
+});
+
+test("a popup is closed with its opener from the moment it has a screen", async () => {
+  const peer = await connectPeer(harness);
+  const root = await open();
+  const opening = root.page.waitForEvent("popup");
+  await harness.ok("evaluate", { tab: root.id, expression: "void window.open('about:blank')" });
+  const page = await opening;
+  const child = harness.deps.manager.tabOf(page);
+  if (!child) throw new Error("Missing popup");
+  try {
+    await repeatUntil(async () => child.screen, { delayMs: () => 1 });
+    await closeAccess(peer, root, "secret");
+    const result = await harness.call("evaluate", {
+      tab: child.id,
+      expression: "window.opener.document.title",
+    });
+    expect(result.isError).toBe(true);
+  } finally {
+    peer.socket.destroy();
+    await closePages(root, child);
+  }
+});
+
+for (const kind of ["take", "secret"] as const)
+  test(kind + " waits until a popup that is opening is known", async () => {
+    const peer = await connectPeer(harness);
+    const root = await open();
+    const context = root.page.context();
+    const attach = context.newCDPSession.bind(context);
+    const known = Promise.withResolvers<void>();
+    let settled = false;
+    const monitor = spyOn(context, "newCDPSession").mockImplementation(async (page) => {
+      await known.promise;
+      return attach(page);
+    });
+    const opening = root.page.waitForEvent("popup");
+    await root.page.evaluate(() => void window.open("about:blank"));
+    const page = await opening;
+    try {
+      const confirmed = closeAccess(peer, root, kind);
+      setTimeout(() => {
+        settled = true;
+        known.resolve();
+      }, 300);
+      await confirmed;
+      expect(settled).toBe(true);
+    } finally {
+      known.resolve();
+      monitor.mockRestore();
+      peer.socket.destroy();
+      await Promise.all([root.page.close(), page.close()]);
+    }
+  });
+
+test("a popup that is opening is as open as its opener", async () => {
+  const root = await open();
+  const context = root.page.context();
+  const attach = context.newCDPSession.bind(context);
+  const known = Promise.withResolvers<void>();
+  const monitor = spyOn(context, "newCDPSession").mockImplementation(async (page) => {
+    await known.promise;
+    return attach(page);
+  });
+  const opening = root.page.waitForEvent("popup");
+  await root.page.evaluate(() => void window.open("about:blank#opening"));
+  const page = await opening;
+  try {
+    const result = await harness.call("run_script", {
+      tab: root.id,
+      code: 'return context.pages().some((p) => p.url() === "about:blank#opening")',
+    });
+    expect(result.structured?.value).toBe(true);
+  } finally {
+    known.resolve();
+    monitor.mockRestore();
+    await Promise.all([root.page.close(), page.close()]);
+  }
+});
+
+for (const served of [true, false])
+  for (const listen of [
+    'page.on("popup", hear)',
+    'page.once("popup", hear)',
+    'page.prependOnceListener("popup", hear)',
+    'context.on("page", hear)',
+    'context.once("page", hear)',
+    'page.waitForEvent("popup").then(hear)',
+    'context.waitForEvent("page", { predicate: (p) => p !== page }).then(hear)',
+  ])
+    test(listen + " hears a popup " + (served ? "with" : "without") + " screens", async () => {
+      const source = served ? harness : plain;
+      const tab = await open(source);
+      try {
+        const result = await source.call("run_script", {
+          tab: tab.id,
+          timeout_ms: 5000,
+          code:
+            "const heard = Promise.withResolvers(); const hear = async (p) => { await p.waitForLoadState(); heard.resolve(await p.title()); await p.close(); };" +
+            listen +
+            "; await page.evaluate(() => { const a = document.createElement('a'); a.href = '/popup-child'; a.target = '_blank'; document.body.append(a); a.click(); }); return heard.promise",
+        });
+        expect(result.structured?.value).toBe("Provider");
+      } finally {
+        await tab.page.close();
+      }
+    });
+
+test("a listener for one page waits past a popup that is closed to tools", async () => {
+  const peer = await connectPeer(harness);
+  const held = await open();
+  const tab = await open();
+  const started = await harness.call("run_script", {
+    tab: tab.id,
+    background: true,
+    code: 'const heard = Promise.withResolvers(); context.once("page", (p) => heard.resolve(tabId(p))); log("ready"); log(await heard.promise)',
+  });
+  const job = harness.deps.jobs.get(String(started.structured?.jobId));
+  try {
+    await logged(job, "ready");
+    await closeAccess(peer, held, "take");
+    const hidden = await popup(peer, held);
+    const shown = await popup(peer, tab);
+    await job.finished;
+    expect(job.recentLogs).toEqual(["ready", shown.id]);
+    await closePages(hidden, shown);
+  } finally {
+    await harness.call("run_script", { job: job.id, cancel: true });
+    peer.socket.destroy();
+    await closePages(held, tab);
   }
 });
 

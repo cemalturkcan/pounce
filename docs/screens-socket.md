@@ -221,11 +221,17 @@ A tab:
 | `copy`    | `tab`, `hold`                                            | `done` has `text`, the selected text, empty without any                                                                               |
 | `fit`     | `tab`, `hold`, `size`                                    | gives the page this `width` and `height` for a while, with `null` the size it had                                                     |
 
-- **Filled:** Taking a tab or marking it secret also stops tools, scripts and recordings on pages that can reach it
-  through a live opener or frame. An ordinary `noopener` link does not join the pages. The agent hears when work or
+- **Filled:** Taking a tab or marking it secret also stops tools, scripts and recordings on the tabs related to it, and
+  closes them until it is over. What is related is settled once, when a tab opens: one that a page opened without
+  `noopener` belongs to the group of its opener for good, every other tab starts a group. An opener set to `null`, a
+  closed tab between two others or a navigation changes nothing. A tab that is still opening counts as one of its opener's
+  group, and a `take` or `secret` in that moment waits until it is settled. The agent hears when work or
   intercept rules on a related page end. Unrelated pages, individual requests and site permissions keep working.
-- **Filled:** Tools cannot read a protected page through its cookie set or browser. A DevTools session for an open
-  page can work on that page; browser-wide sessions have to wait. While screens are served, agents cannot navigate
+- **Filled:** Tools cannot read a protected page through its cookie set or browser: listeners for requests, responses or
+  the console, routes, cookies and browser-wide DevTools sessions have to wait, and a script that uses one is ended by a
+  `take`. What hands out nothing of a page, such as the event `page`, timeouts or the version of the browser, goes on. A
+  DevTools session for an open page or one of its frames can use every domain that works on that page; it reads and sets
+  cookies while no tab with the same cookies is protected. While screens are served, agents cannot navigate
   to Chrome or extension pages or use the extension worker. Pounce does not delete browser history.
 - **Taking.** The tab is `taking` until the action has ended; no new one of an agent begins there. When it cannot be ended,
   `take` has no answer yet. `take` once more tries again and gets the answer; the one before is `cancelled`. After `give` the

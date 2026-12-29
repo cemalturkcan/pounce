@@ -8,38 +8,10 @@ export const SECRET_TAB = "A secret tab is closed to tools.";
 export const OWNER_HAS_TAB = "The owner has this tab in hand.";
 const RELATED = "This tab is related to a tab the owner has in hand or marked secret.";
 const INTERNAL = "Internal browser pages are closed to tools while screens are served.";
-const observed = new WeakSet<Tab>();
-const groups = new WeakMap<Tab, Set<Tab>>();
 
-export async function relatedTabs(manager: BrowserManager, tab: Tab) {
-  const { targetInfos } = await (await tab.session).send("Target.getTargets");
-  const tabs = manager.listTabs().filter((t) => t.page.context() === tab.page.context());
-  const byId = new Map(tabs.map((t) => [t.targetId, t]));
-  const links = new Map<Tab, Set<Tab>>();
-  for (const { targetId, openerId, openerFrameId, canAccessOpener } of targetInfos) {
-    if (!openerId) continue;
-    const child = byId.get(targetId),
-      parent = byId.get(openerId);
-    if (!child || !parent) continue;
-    const throughFrame =
-      openerFrameId &&
-      openerFrameId !== openerId &&
-      child.openerId &&
-      !manager.peekTab(child.openerId);
-    if (!canAccessOpener && !throughFrame) continue;
-    const family = links.get(parent) ?? new Set([parent]);
-    links.set(parent, family);
-    for (const member of links.get(child) ?? [child]) {
-      family.add(member);
-      links.set(member, family);
-    }
-  }
-  for (const candidate of tabs) {
-    const group = links.get(candidate);
-    if (group) groups.set(candidate, group);
-    else groups.delete(candidate);
-  }
-  return [...(links.get(tab) ?? [tab])];
+export async function settledGroup(tab: Tab) {
+  await Promise.all(Array.from(tab.group ?? [], (other) => other.birth));
+  return [...new Set([tab, ...(tab.group ?? [])])];
 }
 
 export function internalAddress(
@@ -63,52 +35,37 @@ export function checkNavigation(manager: BrowserManager, address: string) {
 }
 
 function direct(tab: Tab) {
-  if (tab.screen?.secret || checking.has(tab)) return SECRET_TAB;
+  if (tab.screen?.secret) return SECRET_TAB;
   if (tab.screen?.holder) return OWNER_HAS_TAB;
   return undefined;
 }
 
 export function refusal(tab: Tab, operation?: string) {
-  const reason = direct(tab);
+  const reason = direct(tab) ?? (tab.birth && !tab.group ? SECRET_TAB : undefined);
   if (reason) return reason;
-  for (const other of groups.get(tab) ?? [])
-    if (!other.page.isClosed() && direct(other)) return RELATED;
+  for (const other of tab.group ?? []) if (!other.page.isClosed() && direct(other)) return RELATED;
   if (
     operation !== "navigate" &&
     operation !== "tabs" &&
-    (tab.screen || observed.has(tab)) &&
+    (tab.screen || tab.group) &&
     internalAddress(tab.page.url(), "document")
   )
     return INTERNAL;
   return undefined;
 }
 
-export function checkReach(manager: BrowserManager, target: BrowserContext | Browser) {
-  if (!manager.screens) return;
+export function reachRefusal(manager: BrowserManager, target: BrowserContext | Browser) {
+  if (!manager.screens) return undefined;
   for (const tab of manager.listTabs()) {
     const context = tab.page.context();
     if (target !== context && target !== context.browser()) continue;
     const reason = direct(tab);
-    if (reason) throw new ToolError(reason);
+    if (reason) return reason;
   }
+  return undefined;
 }
 
-const checking = new WeakMap<Tab, { promise: Promise<void>; resolve: () => void }>();
 const families = new WeakMap<Tab, { root: Tab; children: Set<Tab> }>();
-
-export function checkingOpener(tab: Tab, pending: boolean) {
-  if (pending) {
-    observed.add(tab);
-    checking.set(tab, Promise.withResolvers<void>());
-    return;
-  }
-  checking.get(tab)?.resolve();
-  checking.delete(tab);
-}
-
-export async function openerKnown(tab: Tab) {
-  await checking.get(tab)?.promise;
-}
 
 export function hiddenTab(tab: Tab) {
   const reason = refusal(tab);

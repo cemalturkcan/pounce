@@ -1,4 +1,4 @@
-import { checkReach, OWNER_HAS_TAB, refusal, relatedTabs, stopTraces } from "./closed-tabs.ts";
+import { OWNER_HAS_TAB, reachRefusal, refusal, settledGroup, stopTraces } from "./closed-tabs.ts";
 import type { Browser, BrowserContext } from "playwright-core";
 import { stopConsent } from "../overlays/consent.ts";
 import { inSequence } from "../shared/async.ts";
@@ -39,7 +39,8 @@ export class AgentWork {
   }
 
   reach(manager: BrowserManager, target: BrowserContext | Browser) {
-    checkReach(manager, target);
+    const reason = reachRefusal(manager, target);
+    if (reason) throw new ToolError(reason);
     this.track(target);
   }
 
@@ -85,7 +86,7 @@ async function releaseInput(tab: Tab) {
   });
 }
 
-export async function stopAgents(tab: Tab, manager?: BrowserManager, signal?: AbortSignal) {
+export async function stopAgents(tab: Tab, scope: "tab" | "group", signal?: AbortSignal) {
   const context = tab.page.context();
   const browser = context.browser();
   const work = new Set([
@@ -94,7 +95,7 @@ export async function stopAgents(tab: Tab, manager?: BrowserManager, signal?: Ab
     ...((browser && active.get(browser)) || []),
   ]);
   for (const action of work) action.interrupt();
-  const group = manager ? await relatedTabs(manager, tab) : [tab];
+  const group = scope === "group" ? await settledGroup(tab) : [tab];
   signal?.throwIfAborted();
   for (const other of group) {
     if (other === tab) continue;
@@ -214,7 +215,7 @@ export async function holder(
       screens.changed(tab);
     }
     if (signal.aborted) throw cancelled;
-    const stopped = stopAgents(tab, manager, waiting.signal);
+    const stopped = stopAgents(tab, "group", waiting.signal);
     const interrupted = new Promise<never>((_, reject) => {
       if (waiting.signal.aborted) reject(cancelled);
       else waiting.signal.addEventListener("abort", () => reject(cancelled), { once: true });

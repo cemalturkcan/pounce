@@ -228,18 +228,19 @@ test("popups inherit the mark immediately and closing the root closes later gene
   await sibling.page.close();
 });
 
-test("browser-wide script handles cannot observe a secret tab in another cookie set", async () => {
+test("browser-wide script handles show the open tabs and no secret one of another cookie set", async () => {
   const { peer, tab, page } = await open();
+  const other = await open();
   await mark(peer, tab);
   const marker = crypto.randomUUID();
   await page.evaluate((value) => history.replaceState(null, "", "?" + value), marker);
   const handles = await harness.call("run_script", {
     code: "return context.browser().contexts().flatMap(c=>c.pages().map(p=>p.url()))",
   });
-  expect(handles.isError).toBe(true);
-  expect(handles.text).toMatch(/secret tab/i);
+  expect(handles.text).toContain(other.page.url());
   expect(handles.text).not.toContain(marker);
   await page.close();
+  await other.page.close();
 });
 
 test("the opener may disappear before its popup becomes a page", async () => {
@@ -421,8 +422,11 @@ test("secret confirmation stops browser-wide and indirect context listeners", as
     await job.finished;
     expect(job.recentLogs.join()).not.toContain(marker);
     expect(
-      (await harness.call("run_script", { code: "return context.browser().contexts().length" }))
-        .text,
+      (
+        await harness.call("run_script", {
+          code: "await context.browser().newBrowserCDPSession()",
+        })
+      ).text,
     ).toMatch(/secret tab/i);
   } finally {
     await harness.call("run_script", { job: job.id, cancel: true, wait: true });

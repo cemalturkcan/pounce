@@ -4,38 +4,60 @@ import { z } from "zod";
 import type { BrowserManager } from "../browser/manager.ts";
 import type { Tab } from "../browser/tab.ts";
 import type { AgentWork } from "../screens/holder.ts";
-import { checkNavigation, internalAddress } from "../screens/closed-tabs.ts";
+import { checkNavigation, internalAddress, reachRefusal } from "../screens/closed-tabs.ts";
 import { ToolError } from "../shared/errors.ts";
 import { callMember } from "./host.ts";
 import { type Callable, isCallable, isText } from "./wire.ts";
 
 const pageDomains = new Set([
   "Accessibility",
+  "Ads",
   "Animation",
   "Audits",
+  "Autofill",
+  "BluetoothEmulation",
   "CSS",
+  "CacheStorage",
+  "Console",
+  "CrashReportContext",
   "DOM",
   "DOMDebugger",
   "DOMSnapshot",
+  "DOMStorage",
   "Debugger",
+  "DeviceAccess",
   "DeviceOrientation",
+  "DigitalCredentials",
   "Emulation",
+  "EventBreakpoints",
+  "FedCm",
   "Fetch",
+  "FindInPage",
+  "HeadlessExperimental",
   "HeapProfiler",
+  "IndexedDB",
   "Input",
   "Inspector",
+  "LayerTree",
   "Log",
   "Media",
+  "Memory",
   "Network",
   "Overlay",
   "Page",
   "Performance",
   "PerformanceTimeline",
+  "Preload",
   "Profiler",
   "Runtime",
   "Schema",
+  "Security",
+  "SmartCardEmulation",
   "WebAudio",
+  "WebAuthn",
+  "WebMCP",
 ]);
+const pageStorage = new Set(["Storage.getStorageKey", "Storage.getStorageKeyForFrame"]);
 
 const initialGuard =
   "if ((" +
@@ -69,11 +91,15 @@ export class ScreenSessions {
     this.work = work;
   }
 
-  async attach(context: BrowserContext, tab: Tab | undefined) {
+  async attach<Target>(context: BrowserContext, target: Target) {
+    const tab = this.manager
+      .listTabs()
+      .find(({ page }) => page === target || page.frames().some((frame) => frame === target));
     if (!tab || tab.browser !== "agents" || tab.page.context() !== context)
       throw new ToolError("Choose an open page in this context.");
     this.work.enter(tab);
-    return this.track(await context.newCDPSession(tab.page), tab);
+    const frame = tab.page.frames().find((candidate) => candidate === target);
+    return this.track(await context.newCDPSession(frame ?? tab.page), tab);
   }
 
   async browser(browser: Browser) {
@@ -102,12 +128,15 @@ export class ScreenSessions {
           if (!handle.success || !streams.has(handle.data.handle)) throw unavailable();
           if (method === "IO.close") streams.delete(handle.data.handle);
         } else if (
-          !pageDomains.has(domain) ||
-          /cookie/i.test(method) ||
-          method === "DOM.setFileInputFiles" ||
-          method === "Network.clearBrowserCache"
+          !(pageDomains.has(domain) || pageStorage.has(method)) ||
+          method === "DOM.setFileInputFiles"
         )
           throw unavailable();
+        if (/cookie/i.test(method)) {
+          const context = tab.page.context();
+          if (reachRefusal(this.manager, context)) throw unavailable();
+          this.work.reach(this.manager, context);
+        }
       } else if (
         domain === "Extensions" ||
         (domain === "Target" &&
