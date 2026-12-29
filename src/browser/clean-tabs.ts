@@ -158,23 +158,6 @@ export class CookieSets {
   }
 }
 
-const LOCAL_PATTERNS = [
-  "localhost*",
-  "*.localhost*",
-  "127.*",
-  "10.*",
-  "192.168.*",
-  "169.254.*",
-  "172.*",
-  "100.*",
-  "0.*",
-  "[*",
-  "*.test*",
-  "*.local*",
-  "*.internal*",
-  "*.home.arpa*",
-].flatMap((host) => [`http://${host}`, `https://${host}`]);
-
 export async function guardSharedCookies(
   session: CDPSession,
   sharedTab: (targetId: string) => Tab | undefined,
@@ -198,7 +181,7 @@ export async function guardSharedCookies(
     void decide(requestId, request.url, frameId).catch(() => undefined);
   });
   await session.send("Fetch.enable", {
-    patterns: LOCAL_PATTERNS.map((urlPattern) => ({
+    patterns: ["http://*", "https://*"].map((urlPattern) => ({
       urlPattern,
       resourceType: "Document" as const,
     })),

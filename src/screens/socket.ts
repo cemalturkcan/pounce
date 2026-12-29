@@ -126,6 +126,9 @@ async function run(item: Queued) {
   }
 }
 
+const answersDialog = ({ screens }: ScreenContext, request: Request) =>
+  request.kind === "answer" && screens.asks.get(request.ask)?.message.asks.type === "dialog";
+
 const TAKE_ENDS_MS = 1000;
 
 class Requests {
@@ -134,7 +137,8 @@ class Requests {
   queue(context: ScreenContext, request: Request, views: Map<number, Promise<void>>) {
     const item: Queued = { context, request, passed: new AbortController() };
     if ("view" in request) Object.assign(item, orderView(views, request.view));
-    if (!("tab" in request) || request.kind === "expect") return void run(item);
+    if (!("tab" in request) || request.kind === "expect" || answersDialog(context, request))
+      return void run(item);
     const key = request.tab;
     const line = this.pending.get(key);
     if (line) {

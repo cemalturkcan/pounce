@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { encodeMessage, type ServerMessage } from "../src/screens/messages.ts";
-import { useMcpHarness } from "../tests/mcpHarness.ts";
+import { startMcpHarness, useMcpHarness } from "../tests/mcpHarness.ts";
 import { connectPeer, type Peer, serveScreens, takeTab } from "./screens-peer.ts";
 
 const harness = useMcpHarness({ name: "asks" });
@@ -48,6 +48,11 @@ const PAGE = `<!doctype html><title>Asks</title><meta charset="utf-8">
 
 const GREETING = `<title>Greeting</title><script>alert("Welcome")</script>`;
 
+const FRAMES = new Map([
+  ["/greeting", GREETING],
+  ["/red", '<body style="background: #ff0000">'],
+]);
+
 const attachment = (name: string) => ({
   "content-type": "application/octet-stream",
   "content-disposition": `attachment; filename="${name}"`,
@@ -58,7 +63,7 @@ beforeAll(async () => {
     hostname: "127.0.0.2",
     port: 0,
     fetch: (request) =>
-      new Response(new URL(request.url).pathname === "/greeting" ? GREETING : PAGE, {
+      new Response(FRAMES.get(new URL(request.url).pathname) ?? PAGE, {
         headers: { "content-type": "text/html" },
       }),
   });
@@ -368,6 +373,137 @@ test("an agent that attaches the file ends the question", async () => {
   expect(await over(peer, ask)).toEqual({ kind: "asked", tab, ask });
 });
 
+const FIELD_ENDS = [
+  ["is taken off the page", () => document.getElementById("file")?.remove()],
+  ["is disabled", () => document.getElementById("file")?.setAttribute("disabled", "")],
+] as const;
+
+test.each(FIELD_ENDS)("a file question ends when its field %s", async (_end, change) => {
+  const { page, tab, peer } = await open();
+  await page.click("#file");
+  const { ask } = await asked(peer, tab, "file");
+  await page.evaluate(change);
+  expect(await over(peer, ask)).toEqual({ kind: "asked", tab, ask });
+  const late = await connectPeer(harness);
+  late.send({ kind: "forget", id: 1, question: "none" });
+  await late.done(1);
+  expect(late.seen.filter((m) => m.kind === "asks" && m.ask === ask)).toEqual([]);
+});
+
+test("a file question ends with the use of another field", async () => {
+  const { page, tab, peer } = await open();
+  await page.click("#file");
+  const { ask } = await asked(peer, tab, "file");
+  await page.click("#date");
+  expect(await over(peer, ask)).toEqual({ kind: "asked", tab, ask });
+});
+
+test("a file question ends with the use of a field in another frame", async () => {
+  const { page, tab, peer } = await open("framed");
+  await page.evaluate(() => {
+    document.body.insertAdjacentHTML("afterbegin", '<input id="outside" type="file">');
+  });
+  await page.click("#outside");
+  const { ask } = await asked(peer, tab, "file");
+  await page.frameLocator("iframe").locator("#date").click();
+  expect(await over(peer, ask)).toEqual({ kind: "asked", tab, ask });
+});
+
+test("a file does not reach a field that left the page just before the answer", async () => {
+  const { page, tab, peer, take } = await open();
+  const hold = await take();
+  await page.click("#file");
+  const { ask } = await asked(peer, tab, "file");
+  const file = path.join(harness.workDir, "late.txt");
+  await writeFile(file, "late");
+  const field = await page.evaluateHandle(() => {
+    const input = document.getElementById("file");
+    input?.remove();
+    return input;
+  });
+  peer.send({ kind: "answer", id: 2, tab, hold, ask, answer: { type: "file", paths: [file] } });
+  expect(await peer.done(2)).toMatchObject({ kind: "error", code: "stale" });
+  expect(
+    await field.evaluate((input) =>
+      input instanceof HTMLInputElement ? input.files?.length : undefined,
+    ),
+  ).toBe(0);
+});
+
+test("a file question of a field that never stood in the page takes its file", async () => {
+  const { page, tab, peer, take, said } = await open();
+  const hold = await take();
+  await page.evaluate(() => {
+    const button = document.createElement("button");
+    button.id = "attach";
+    button.addEventListener("click", () => {
+      const field = Object.assign(document.createElement("input"), { type: "file" });
+      field.addEventListener("change", () => {
+        const out = document.getElementById("out");
+        if (out) out.textContent = field.files?.[0]?.name ?? "";
+      });
+      field.click();
+    });
+    document.body.append(button);
+  });
+  await page.click("#attach");
+  const { ask } = await asked(peer, tab, "file");
+  await Bun.sleep(500);
+  const file = path.join(harness.workDir, "free.txt");
+  await writeFile(file, "free");
+  peer.send({ kind: "answer", id: 2, tab, hold, ask, answer: { type: "file", paths: [file] } });
+  expect(await peer.done(2)).toMatchObject({ kind: "done" });
+  await said("free.txt");
+});
+
+test("a list whose options were replaced ends with the answer that comes too late", async () => {
+  const { page, tab, peer, take } = await open();
+  const hold = await take();
+  await page.click("#list");
+  const { ask } = await asked(peer, tab, "list");
+  await page.evaluate(() => {
+    const list = document.getElementById("list");
+    if (list) list.innerHTML = "<option>Other</option>";
+  });
+  peer.send({ kind: "answer", id: 2, tab, hold, ask, answer: { type: "list", chosen: [3] } });
+  expect(await over(peer, ask)).toEqual({ kind: "asked", tab, ask });
+  expect(await peer.done(2)).toMatchObject({ kind: "error", code: "stale" });
+});
+
+test("a dialog that comes while a picker is open is answered first, then the picker", async () => {
+  const { page, tab, peer, take, said } = await open();
+  const hold = await take();
+  await page.click("#date");
+  const date = await asked(peer, tab, "date");
+  await page.evaluate(() => {
+    setTimeout(() => document.getElementById("confirm")?.click());
+  });
+  const dialog = await asked(peer, tab, "dialog");
+  const day = { type: "date", value: "2026-12-05" } as const;
+  peer.send({ kind: "answer", id: 2, tab, hold, ask: date.ask, answer: day });
+  expect(await peer.done(2)).toMatchObject({ kind: "error", id: 2, code: "stale" });
+  const accepted = { type: "dialog", accept: true, text: null } as const;
+  peer.send({ kind: "answer", id: 3, tab, hold, ask: dialog.ask, answer: accepted });
+  expect(await peer.done(3)).toEqual({ kind: "done", to: "answer", id: 3 });
+  await said("true");
+  peer.send({ kind: "answer", id: 4, tab, hold, ask: date.ask, answer: day });
+  expect(await peer.done(4)).toEqual({ kind: "done", to: "answer", id: 4 });
+  expect(await page.locator("#date").inputValue()).toBe("2026-12-05");
+});
+
+test("the answer to a dialog passes a request that the dialog holds up", async () => {
+  const { page, tab, peer, take, said } = await open();
+  const hold = await take();
+  void page.click("#confirm").catch(() => undefined);
+  const { ask } = await asked(peer, tab, "dialog");
+  peer.send({ kind: "listen", id: 2, tab, on: true });
+  await Bun.sleep(300);
+  const answer = { type: "dialog", accept: true, text: null } as const;
+  peer.send({ kind: "answer", id: 3, tab, hold, ask, answer });
+  expect(await peer.done(3)).toEqual({ kind: "done", to: "answer", id: 3 });
+  await said("true");
+});
+
 test("a choice from a list changes the page as a click would", async () => {
   const { page, tab, peer, take } = await open();
   const hold = await take();
@@ -591,6 +727,26 @@ test("a running download is cancelled without a file", async () => {
   release.resolve();
 });
 
+test("a second download of the same name tells its own progress", async () => {
+  release = Promise.withResolvers();
+  const { page, tab, peer } = await open();
+  await page.click("#slow");
+  const first = await downloaded(peer, tab, "running");
+  release.resolve();
+  await downloaded(peer, tab, "complete");
+  peer.send({ kind: "collect_download", id: 1, download: first.download });
+  await peer.done(1);
+  release = Promise.withResolvers();
+  await page.click("#slow");
+  const { download } = await downloaded(peer, tab, "running");
+  const progress = await peer.next(
+    (m) => m.kind === "download" && m.download === download && m.received > 0,
+  );
+  expect(progress).toMatchObject({ state: "running", received: 4096, size: null });
+  release.resolve();
+  await downloaded(peer, tab, "complete");
+});
+
 test("a cancel that comes after the end says that the file is there", async () => {
   const { page, tab, peer } = await open();
   await page.click("#quick");
@@ -635,6 +791,36 @@ test("the agent hears of the owner's download when the tab is given back", async
   peer.send({ kind: "give", id: 2, tab });
   await peer.done(2);
   expect(await harness.ok("press", { tab, key: "Shift" })).toContain(`download saved to ${place}`);
+});
+
+test("without a program's socket a page gets no picture of its tab with a frame of another site", async () => {
+  const alone = await startMcpHarness({ name: "alone" });
+  const film = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () =>
+      new Response(
+        `<iframe src="http://127.0.0.2:${frames.port}/red" width="300" height="200"></iframe>
+        <button onclick="navigator.mediaDevices.getDisplayMedia({preferCurrentTab:true}).then(async (stream) => {
+          const { value } = await new MediaStreamTrackProcessor({ track: stream.getVideoTracks()[0] }).readable.getReader().read();
+          const drawn = new OffscreenCanvas(value.codedWidth, value.codedHeight).getContext('2d');
+          drawn.drawImage(value, 0, 0);
+          document.title = 'filmed ' + drawn.getImageData(60, 60, 1, 1).data.join(' ');
+        }, (e) => { document.title = e.name; })">Film</button>`,
+        { headers: { "content-type": "text/html" } },
+      ),
+  });
+  try {
+    const address = film.url.href;
+    const { page } = await alone.deps.manager.openTab("stdio", "agents", "agent", { address });
+    await page.goto(address);
+    await page.click("button");
+    await Bun.sleep(2000);
+    expect(await page.title()).not.toMatch(/filmed/);
+  } finally {
+    await alone.close();
+    await film.stop(true);
+  }
 });
 
 const pageSize = () => ({ width: innerWidth, height: innerHeight });

@@ -120,12 +120,19 @@ export class Downloads {
     for (const entry of this.entries.values()) if (this.match(entry)) return;
   }
 
-  arrived(progress: { guid: string; receivedBytes: number; totalBytes: number }) {
-    const arrival = this.arrivals.find(({ guid }) => guid === progress.guid);
+  arrived(progress: { guid: string; receivedBytes: number; totalBytes: number; state: string }) {
+    const isIt = ({ guid }: Arrival) => guid === progress.guid;
+    const entry = [...this.entries.values()].find(({ arrival }) => arrival && isIt(arrival));
+    const arrival = entry?.arrival ?? this.arrivals.find(isIt);
     if (!arrival) return;
     arrival.received = progress.receivedBytes;
     arrival.size = progress.totalBytes || null;
-    for (const entry of this.entries.values()) if (entry.arrival === arrival) this.advance(entry);
+    if (entry) this.advance(entry);
+    else if (progress.state !== "inProgress") this.retire(arrival);
+  }
+
+  private retire(arrival: Arrival) {
+    this.arrivals.splice(this.arrivals.indexOf(arrival), 1);
   }
 
   begin(tab: Tab, download: Download, saving: Promise<string>) {
@@ -190,15 +197,13 @@ export class Downloads {
   private match(entry: Entry) {
     const { download } = entry;
     if (!download || entry.arrival || entry.message.state !== "running") return false;
-    const taken = new Set([...this.entries.values()].map(({ arrival }) => arrival));
     entry.arrival = this.arrivals.find(
-      (arrival) =>
-        !taken.has(arrival) &&
-        arrival.url === download.url() &&
-        arrival.name === download.suggestedFilename(),
+      (arrival) => arrival.url === download.url() && arrival.name === download.suggestedFilename(),
     );
-    if (entry.arrival) this.advance(entry);
-    return entry.arrival !== undefined;
+    if (!entry.arrival) return false;
+    this.retire(entry.arrival);
+    this.advance(entry);
+    return true;
   }
 
   private advance(entry: Entry) {

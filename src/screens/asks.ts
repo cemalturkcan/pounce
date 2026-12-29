@@ -33,6 +33,7 @@ type Open = {
 
 const WORLD = "pounce-asks";
 const BINDING = "pounceAsk";
+const FIELD_LOOK_MS = 200;
 const CHANNEL = `pounce-${crypto.randomUUID()}`;
 const WEB = /^(https?|about|blob|data|file|ftp|chrome.*):/i;
 
@@ -44,7 +45,7 @@ const told = z.union([
   }),
   z.object({ link: z.string().min(1) }),
   z.object({ print: z.literal(true) }),
-  z.object({ attached: z.literal(true) }),
+  z.object({ used: z.literal(true) }),
 ]);
 const verdict = z.enum(["done", "invalid", "stale"]);
 const dialogKind = z.enum(["alert", "confirm", "prompt", "beforeunload"]);
@@ -52,6 +53,7 @@ const dialogKind = z.enum(["alert", "confirm", "prompt", "beforeunload"]);
 export class Asks {
   private readonly tell: Send;
   private readonly open = new Map<number, Open>();
+  private readonly uses = new WeakMap<Tab, number>();
   private last = 0;
 
   constructor(tell: Send) {
@@ -184,7 +186,7 @@ export class Asks {
     else if ("wants" in message)
       this.end(this.show(tab, { type: "permission", wants: message.wants }));
     else if ("link" in message) this.end(this.show(tab, { type: "app", link: message.link }));
-    else if ("attached" in message) this.endWhere(tab, (open) => open.message.asks.type === "file");
+    else if ("used" in message) this.use(tab);
     else
       void this.print(tab, manager, world).catch((cause: unknown) =>
         logEvent("print_failed", { tab: tab.id, error: messageOf(cause) }, "warn"),
@@ -212,17 +214,37 @@ export class Asks {
     );
   }
 
+  private use(tab: Tab) {
+    const use = (this.uses.get(tab) ?? 0) + 1;
+    this.uses.set(tab, use);
+    this.endWhere(tab, ({ message }) => message.asks.type === "file");
+    return use;
+  }
+
   private async file(tab: Tab, chooser: FileChooser) {
+    const use = this.use(tab);
     const element = chooser.element();
-    const { accept, folder } = await element.evaluate((field) =>
-      field instanceof HTMLInputElement
+    const { accept, folder, placed } = await element.evaluate((field) => ({
+      ...(field instanceof HTMLInputElement
         ? { accept: field.accept, folder: field.webkitdirectory }
-        : { accept: "", folder: false },
-    );
+        : { accept: "", folder: false }),
+      placed: field.isConnected,
+    }));
+    const stays = () =>
+      element
+        .evaluate(
+          (field, wasPlaced) =>
+            field instanceof HTMLInputElement &&
+            field.type === "file" &&
+            !field.matches(":disabled") &&
+            (field.isConnected || !wasPlaced),
+          placed,
+        )
+        .catch(() => false);
     const frame = await element.ownerFrame();
     const multiple = chooser.isMultiple();
-    this.endWhere(tab, ({ message }) => message.asks.type === "file");
-    this.show(
+    if (this.uses.get(tab) !== use) return;
+    const ask = this.show(
       tab,
       {
         type: "file",
@@ -238,12 +260,19 @@ export class Asks {
           if (!paths.every((entry) => path.isAbsolute(entry))) return "invalid";
           if (paths.length > 1 && (folder || !multiple)) return "invalid";
           if (folder && tab.browser === "agents") await tab.page.bringToFront();
+          if (!(await stays()) || this.uses.get(tab) !== use) return "stale";
           if (paths.length) await chooser.setFiles(paths);
           else await element.dispatchEvent("cancel");
           return "done";
         },
       },
     );
+    const look = async () => {
+      if (ask === undefined || !this.open.has(ask)) return;
+      if (await stays()) setTimeout(() => void look(), FIELD_LOOK_MS);
+      else this.end(ask);
+    };
+    void look();
   }
 
   private sentToApp(tab: Tab, response: Response) {
@@ -282,8 +311,13 @@ async function answerAsk(
   if (open?.tab !== tab) throw new ScreenError("stale", "This question is over.");
   if (!open.answer || open.message.asks.type !== answer.type)
     throw new ScreenError("invalid", "This answer does not fit the question.");
+  if (tab.dialog && answer.type !== "dialog")
+    throw new ScreenError("stale", "The page waits at a dialog.");
   const outcome = await raceDialog<Verdict>(tab, open.answer(answer), () => "done");
-  if (outcome === "stale") throw new ScreenError("stale", "This question is over.");
+  if (outcome === "stale") {
+    asks.end(ask);
+    throw new ScreenError("stale", "This question is over.");
+  }
   if (outcome === "invalid")
     throw new ScreenError("invalid", "The page does not take this answer.");
   asks.end(ask);

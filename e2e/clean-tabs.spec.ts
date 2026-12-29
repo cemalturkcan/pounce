@@ -6,7 +6,10 @@ import { useMcpHarness } from "../tests/mcpHarness.ts";
 import { connectPeer, serveScreens } from "./screens-peer.ts";
 import { openedTab } from "./tools-harness.ts";
 
-const harness = useMcpHarness({ name: "clean-tabs" });
+const harness = useMcpHarness({
+  name: "clean-tabs",
+  env: { WEB_AGENT_DEFAULT_LAUNCH_ARGS: "--host-resolver-rules=MAP devbox 127.0.0.1" },
+});
 const PUBLIC = "https://192.0.2.10/";
 const sites: Bun.Server<undefined>[] = [];
 let stop: (() => void) | undefined;
@@ -144,6 +147,38 @@ test("a link of a public page does not reach a local address with the shared coo
   await page.click("#local");
   expect((await failed).url()).toBe(app);
   expect(await harness.ok("read_page", { tab }).catch(() => "")).not.toContain("nobody");
+});
+
+const byName = (address: string) => address.replace("127.0.0.1", "devbox");
+
+test.each([
+  ["a link", (url: string) => url],
+  ["a link that is sent on", (url: string) => `${PUBLIC}sent?to=${encodeURIComponent(url)}`],
+])("%s of a public page to a name without a dot is refused and told", async (_way, from) => {
+  const tab = await openAs("stdio", PUBLIC);
+  const { page } = tab;
+  await page.context().route(`${PUBLIC}sent?**`, (route) =>
+    route.fulfill({
+      status: 302,
+      headers: { location: new URL(route.request().url()).searchParams.get("to") ?? "" },
+    }),
+  );
+  const target = byName(app);
+  await page.evaluate((href) => {
+    const link = document.querySelector<HTMLAnchorElement>("#local");
+    if (link) link.href = href;
+  }, from(target));
+  const failed = page.waitForEvent("requestfailed", (request) => request.url() === target);
+  await page.click("#local");
+  expect((await failed).failure()?.errorText).toContain("ERR_BLOCKED_BY_CLIENT");
+  expect(await harness.ok("run_script", { tab: tab.id, code: "return 1" })).toMatch(
+    /devbox.* did not load here.*new tab/,
+  );
+});
+
+test("a name without a dot opens in a tab with the local cookies of its job", async () => {
+  await openAs(session("one"), `${byName(app)}in?user=ada`);
+  expect(await whoIs(await openAs(session("two"), byName(app)), byName(app))).toBe("nobody");
 });
 
 const FRAMING = "https://192.0.2.20/";

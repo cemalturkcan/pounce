@@ -10,17 +10,26 @@ const WORLD = "pounce-covers";
 const BINDING = "pounceTyped";
 const FORGET_AFTER_CLOSE_MS = 60_000;
 
+const TURKISH_CODE = "kod(u|um|un|umuz|unuz|lar|lari|lariniz)?(u|un|i|in|nu|nun|ni|nin|a|na)?";
+const TURKISH_NUMBER = "numara(yi|lar|lari|lariniz|si|m|miz|n|niz)?(i|in|ni|nin|a|na)?";
 const PRIVATE_NAMES = [
-  "card (number|no|num|nr)",
-  "cc (number|num|no|exp|csc|cvc|cvv)",
-  "cvv2?|cvc2?|csc",
-  "security code|verification code|confirmation code|auth(entication)? code|login code|sms code",
-  "one time (code|password|passcode)|otp|totp|2fa|mfa",
-  "password|passphrase|pass ?code|pin(?! ?code)",
-  "kart (numarasi|no)|guvenlik kodu|dogrulama kodu|onay kodu|sms kodu|tek kullanimlik|sifre(niz)?|parola(niz)?",
-  "kartennummer|prufnummer|sicherheitscode|bestatigungscode|passwort|kennwort",
-  "numero de (la )?carte|code de securite|code de verification|mot de passe",
-  "numero de (la )?tarjeta|codigo de (seguridad|verificacion)|contrasena",
+  "(credit|debit|bank|gift|payment)?card( s)? ?(numbers?|no|num|nr)",
+  "cc ?(number|num|no|exp|csc|cvc|cvv)",
+  "(card)?(cvv2?|cvc2?|csc)( ?code)?",
+  "(security|verification|confirmation|auth(entication)?|login|sms) ?codes?",
+  "one ?time ?(codes?|passwords?|passcodes?)|otp|totp|2fa|mfa",
+  "passwords?|passphrases?|pass ?codes?|pin(im|iniz)?(i|in)?(?! ?code)",
+  `((kredi|banka|debit|odeme|hediye) ?karti|kart(in|inizin)?) ?(${TURKISH_NUMBER}|no(su|nuz)?(nu|u)?)`,
+  `(guvenlik|dogrulama|onay|sms) ?${TURKISH_CODE}|tek kullanimlik`,
+  "sifre(yi|ler|leri|leriniz|si|m|miz|n|niz)?(i|in|ni|nin|e|ne)?",
+  "parola(yi|lar|lari|lariniz|si|m|miz|n|niz)?(i|in|ni|nin|a|na)?",
+  "(kredit|bank|debit|giro|ec|zahlungs|geschenk)?karten ?(nummern?|nr)",
+  "((kredit)?karten ?)?(prufnummern?|sicherheitscodes?)|bestatigungscodes?",
+  "[a-z]*(passwort|kennwort)(e?s|e|ern?|bestatigung|wiederholung|eingabe)?",
+  "(numeros? ?(de )?|n(o|um)? de )((la|ma|ta|votre) )?cartes?",
+  "codes? de (securite|verification)|mots? de passe",
+  "(numeros? ?(de )?|n(o|um)? de )((la|mi|tu|su) )?tarjetas?",
+  "codigos? de (seguridad|verificacion)|contrasenas?",
 ];
 
 const report = z.discriminatedUnion("kind", [

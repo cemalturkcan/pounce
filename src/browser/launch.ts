@@ -176,12 +176,12 @@ async function virtualDisplay(folder: string) {
   }
 }
 
-async function agentsOptions(config: Config) {
+async function agentsOptions(config: Config, screens: boolean) {
   const options = launchOptions(config);
   options.ignoreDefaultArgs.push("--disable-extensions", "--mute-audio");
   options.args.push(
     "--disable-audio-output",
-    "--auto-accept-this-tab-capture",
+    ...(screens ? ["--auto-accept-this-tab-capture"] : []),
     "--enable-unsafe-extension-debugging",
     "--allowlisted-extension-id=" + (await installSoundExtension(config.dataDir)),
   );
@@ -250,7 +250,7 @@ async function displayFor(
 export const ownerDisplays = new WeakMap<Browser, NonNullable<Desktop["owner"]>>();
 export const agentDisplays = new WeakMap<Browser, AgentScreen>();
 
-export async function launchBrowser(life: BrowserLife, acting: () => boolean) {
+export async function launchBrowser(life: BrowserLife, screens: boolean, acting: () => boolean) {
   const { config, name, otherProfileDir } = life;
   await mkdir(config.profileDir, { recursive: true });
   const downloadsPath = arrivingDownloads(config);
@@ -265,7 +265,7 @@ export async function launchBrowser(life: BrowserLife, acting: () => boolean) {
   if (lock === "in-use") throw new ToolError("The browser profile is already in use.");
   const cgroup = await readFile("/proc/self/cgroup", "utf8").catch(() => "");
   const env = await launchEnvironment(process.env, runCommand, cgroup);
-  const options = name === "owner" ? ownerOptions(config) : await agentsOptions(config);
+  const options = name === "owner" ? ownerOptions(config) : await agentsOptions(config, screens);
   await clearDisplays(life, env.HYPRLAND_INSTANCE_SIGNATURE);
   const screen = config.headless ? undefined : await displayFor(life, env, options.args, acting);
   try {

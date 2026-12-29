@@ -1,10 +1,11 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { Page } from "playwright-core";
 import { z } from "zod";
-import { TIMED_OUT, untilAborted, withDeadline } from "../shared/async.ts";
+import { repeatUntil, TIMED_OUT, untilAborted, withDeadline } from "../shared/async.ts";
 import { cancelled, ToolError } from "../shared/errors.ts";
 import { shownUrl } from "../shared/output.ts";
 import { describePage, runAction } from "../page/page.ts";
+import { showsText } from "../page/shown-text.ts";
 import { describeOverlayClicks, dismissOverlays } from "../overlays/dismiss.ts";
 import { urlPattern } from "../browser/network.ts";
 import {
@@ -15,6 +16,8 @@ import {
   timeoutParam,
   type ToolDeps,
 } from "./common.ts";
+
+const TEXT_LOOK_MS = 100;
 
 export function urlContains(expected: string) {
   return (url: URL) => url.href.includes(expected);
@@ -61,9 +64,9 @@ function conditionText(condition: HandoffCondition) {
 async function conditionMet(page: Page, condition: HandoffCondition, timeout: number) {
   switch (condition.kind) {
     case "text":
-      return visibleText(page, condition.text).waitFor({ state: "visible", timeout });
+      return untilText(page, condition.text, true, timeout);
     case "gone":
-      return visibleText(page, condition.text).waitFor({ state: "hidden", timeout });
+      return untilText(page, condition.text, false, timeout);
     case "url":
       return page.waitForURL(urlCondition(condition.url), { timeout });
     case "navigation":
@@ -74,8 +77,21 @@ async function conditionMet(page: Page, condition: HandoffCondition, timeout: nu
   }
 }
 
-function visibleText(page: Page, text: string) {
-  return page.getByText(text).filter({ visible: true }).first();
+async function untilText(page: Page, text: string, shown: boolean, timeout: number) {
+  const deadline = Date.now() + timeout;
+  const reached = await repeatUntil(
+    async () => {
+      const shows = await withDeadline(showsText(page, text), deadline - Date.now()).catch(
+        (cause: unknown) => {
+          if (page.isClosed()) throw cause;
+        },
+      );
+      return shows === shown ? true : undefined;
+    },
+    { delayMs: () => TEXT_LOOK_MS, giveUp: () => Date.now() >= deadline },
+  );
+  if (!reached)
+    throw Object.assign(new Error(`Timeout ${timeout}ms exceeded.`), { name: "TimeoutError" });
 }
 
 export function registerWaitTools(server: McpServer, deps: ToolDeps) {
@@ -135,7 +151,7 @@ export function registerWaitTools(server: McpServer, deps: ToolDeps) {
 
       if (input.text !== undefined) {
         await wait(
-          visibleText(tab.page, input.text).waitFor({ state: "visible", timeout }),
+          untilText(tab.page, input.text, true, timeout),
           `Text ${JSON.stringify(input.text)} did not become visible`,
         );
         return `Text ${JSON.stringify(input.text)} is visible.`;

@@ -21,13 +21,10 @@ export function watchPage(report: (text: string) => void, channel: string) {
   type Picker = { ask: number; field: Field; answer: (answer: Chosen) => Verdict };
   type Field = HTMLInputElement | HTMLSelectElement;
   type Asks = Extract<ServerMessage, { kind: "asks" }>["asks"];
-  type Report =
-    | Told
-    | { ask: number; asks: Asks }
-    | { ended: number | undefined }
-    | { attached: true };
+  type Report = Told | { ask: number; asks: Asks } | { ended: number | undefined } | { used: true };
   const DATES = ["date", "datetime-local", "month", "time", "week"] as const;
   const WEB = /^(https?|about|blob|data|javascript|file|ftp|filesystem|view-source|chrome.*):$/;
+  const NO_VALUE = new Set(["button", "file", "image", "reset", "submit"]);
   let last = 0;
   let picker: Picker | undefined;
   let watching: ReturnType<typeof setInterval> | undefined;
@@ -42,6 +39,7 @@ export function watchPage(report: (text: string) => void, channel: string) {
 
   function open(field: Field, asks: Asks, answer: Picker["answer"]) {
     end();
+    tell({ used: true });
     last += 1;
     picker = { ask: last, field, answer };
     tell({ ask: last, asks });
@@ -67,7 +65,21 @@ export function watchPage(report: (text: string) => void, channel: string) {
       return option !== undefined && !option.disabled && !option.closest("optgroup")?.disabled;
     },
     fieldOf: (event: Event) => event.composedPath()[0],
+    takesValue(target: EventTarget | null | undefined) {
+      if (target instanceof HTMLInputElement) return !NO_VALUE.has(target.type);
+      return (
+        target instanceof HTMLSelectElement ||
+        target instanceof HTMLTextAreaElement ||
+        (target instanceof HTMLElement && target.isContentEditable)
+      );
+    },
   };
+
+  function used(event: Event) {
+    const field = look.fieldOf(event);
+    const label = field instanceof Element ? field.closest("label")?.control : undefined;
+    if (event.isTrusted && (look.takesValue(field) || look.takesValue(label))) tell({ used: true });
+  }
 
   function openList(field: HTMLSelectElement) {
     const options = [...field.options].filter(
@@ -159,6 +171,7 @@ export function watchPage(report: (text: string) => void, channel: string) {
     (event) => {
       const field = look.fieldOf(event);
       if (picker && picker.field !== field) end();
+      used(event);
       if (!event.isTrusted || event.button !== 0 || !(field instanceof HTMLSelectElement)) return;
       if (field.matches(":disabled") || !look.dropsDown(field)) return;
       event.preventDefault();
@@ -208,8 +221,8 @@ export function watchPage(report: (text: string) => void, channel: string) {
       (event) => {
         const field = look.fieldOf(event);
         end(field);
-        if (type === "change" && field instanceof HTMLInputElement && field.type === "file")
-          tell({ attached: true });
+        if (type === "input") used(event);
+        else if (field instanceof HTMLInputElement && field.type === "file") tell({ used: true });
       },
       true,
     );

@@ -221,7 +221,7 @@ export class BrowserManager {
     if (life.launches > 0) logEvent("browser_relaunch", { browser: name, launches: life.launches });
     let context: BrowserContext | undefined;
     try {
-      context = await launchBrowser(life, () =>
+      context = await launchBrowser(life, this.screens !== undefined, () =>
         Boolean(this.windowOpener?.actions.length || this.windowOpener?.scripts?.size),
       );
       await this.prepare(context, life);

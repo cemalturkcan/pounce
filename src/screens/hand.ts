@@ -1,5 +1,6 @@
 import type { Frame } from "playwright-core";
 import type { Tab } from "../browser/tab.ts";
+import { showsText } from "../page/shown-text.ts";
 import {
   ScreenError,
   type Answer,
@@ -44,9 +45,7 @@ class Expected {
       const wanted = URL.parse(when.address);
       if (!wanted) throw new ScreenError("invalid", "This is no address.");
       this.holds = (frame) => frame === tab.page.mainFrame() && addressHolds(wanted, frame.url());
-    } else
-      this.holds = (frame) =>
-        frame.getByText(when.text).filter({ visible: true }).first().isVisible();
+    } else this.holds = (frame) => showsText(frame, when.text);
     tab.page.on("framenavigated", this.look);
     tab.page.once("close", this.end);
     this.timer = setInterval(() => {

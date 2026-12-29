@@ -603,6 +603,34 @@ describe("waits", () => {
     });
   });
 
+  test("wait_for and handoff do not take a text with a hidden part for shown", async () => {
+    await onPage("/wait", async (tab) => {
+      await ok("evaluate", {
+        tab,
+        expression:
+          "document.body.insertAdjacentHTML('beforeend', '<p>Signed <span hidden>in</span></p>'), 1",
+      });
+      const text = "Signed in";
+      expect(await failure("wait_for", { tab, text, timeout_ms: 1000 })).toMatch(
+        /did not become visible/,
+      );
+      const handed = { tab, message: "Sign in", until_text: text, timeout_ms: 5000 };
+      expect(await failure("handoff", handed)).toMatch(/has not completed the step/);
+    });
+  });
+
+  test("handoff until_gone holds once a part of the text is hidden", async () => {
+    await onPage("/wait", async (tab) => {
+      await ok("evaluate", {
+        tab,
+        expression:
+          "document.getElementById('prompt').innerHTML = 'Verify you <span hidden>are human</span>', 1",
+      });
+      const handed = { tab, message: "Solve", until_gone: "Verify you are human" };
+      expect(await ok("handoff", { ...handed, timeout_ms: 5000 })).toMatch(/completed the step/);
+    });
+  });
+
   test("handoff until_gone waits for the visible copy to go", async () => {
     await onPage("/wait", async (tab) => {
       await ok("evaluate", {

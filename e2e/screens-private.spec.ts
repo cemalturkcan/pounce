@@ -3,6 +3,7 @@ import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { Page } from "playwright-core";
 import type { ServerMessage } from "../src/screens/messages.ts";
+import { inSequence } from "../src/shared/async.ts";
 import { useMcpHarness } from "../tests/mcpHarness.ts";
 import { connectPeer, type Peer, serveScreens, takeTab } from "./screens-peer.ts";
 
@@ -213,6 +214,177 @@ test("two values in a field of another site give the same picture", async () => 
   );
   expect(first).toBe(second);
 });
+
+async function coveredNames(names: string[]) {
+  const screen = await open();
+  const { page } = screen;
+  await screen.take();
+  await page.evaluate((all) => {
+    document.body.replaceChildren(
+      ...all.map((name) => {
+        const label = document.createElement("label");
+        label.append(name, document.createElement("input"));
+        return label;
+      }),
+    );
+  }, names);
+  const fields = await page.locator("input").all();
+  await inSequence(fields, (field, index) => field.pressSequentially(`v${index + 100}z`));
+  await screen.give();
+  return page
+    .locator("input")
+    .evaluateAll((inputs) =>
+      inputs.flatMap((field) =>
+        getComputedStyle(field).getPropertyValue("-webkit-text-security") === "disc"
+          ? [field.parentElement?.textContent ?? ""]
+          : [],
+      ),
+    );
+}
+
+const PRIVATE_NAMES = {
+  Turkish: [
+    "Kart numarası",
+    "Kart numaranız",
+    "Kart numaranızı girin",
+    "Kart numarasını yazın",
+    "Kredi kartı numarası",
+    "Kredi kartı numaranız",
+    "Banka kartı no",
+    "Kart no'su",
+    "Kartın numarası",
+    "Kartınızın numarası",
+    "SMS kodunuz",
+    "SMS kodunu girin",
+    "Doğrulama kodunuz",
+    "Doğrulama kodunuzu girin",
+    "Güvenlik kodunuz",
+    "Onay kodunu yazın",
+    "Tek kullanımlık şifreniz",
+    "Şifre",
+    "Şifreniz",
+    "Şifrenizi girin",
+    "Yeni şifreyi yazın",
+    "Şifremi göster",
+    "Şifresi",
+    "Parolanızı girin",
+    "Parolayı onaylayın",
+    "PIN'iniz",
+    "Pininizi girin",
+  ],
+  English: [
+    "Credit card number",
+    "Card numbers",
+    "Card's number",
+    "cardnumber",
+    "creditcardnumber",
+    "cardcvc",
+    "ccnumber",
+    "Security codes",
+    "Verification codes",
+    "smscode",
+    "One-time passwords",
+    "Passwords",
+    "Passcodes",
+  ],
+  German: [
+    "Kartennummer",
+    "Kreditkartennummer",
+    "Kreditkarten-Nr.",
+    "Bankkartennummer",
+    "Kartenprüfnummer",
+    "Kartensicherheitscode",
+    "Ihres Passworts",
+    "Benutzerpasswort",
+    "Einmalkennwort",
+    "Passwörter",
+    "Passwortbestätigung",
+    "Bestätigungscodes",
+  ],
+  French: [
+    "Numéro de carte bancaire",
+    "Numéro de votre carte",
+    "N° de carte",
+    "Numéros de carte",
+    "Codes de sécurité",
+    "Mots de passe",
+  ],
+  Spanish: [
+    "Número de tarjeta",
+    "Número de su tarjeta",
+    "N.º de tarjeta",
+    "Números de tarjeta",
+    "Códigos de seguridad",
+    "Contraseñas",
+  ],
+};
+
+test.each(Object.entries(PRIVATE_NAMES))(
+  "a private field is covered under each ordinary form of its %s name",
+  async (_language, names) => {
+    expect(await coveredNames(names)).toEqual(names);
+  },
+);
+
+const ORDINARY_NAMES = {
+  Turkish: [
+    "Kimlik numaranız",
+    "Kimlik kartı numarası",
+    "Üye kartı numaranız",
+    "Biniş kartı numarası",
+    "Telefon numaranızı girin",
+    "Kart üzerindeki isim",
+    "Kartınızın adı",
+    "Kart notu",
+    "Kartal numarası",
+    "Posta kodunuz",
+    "İndirim kodunuzu girin",
+    "Ürün kodu",
+    "SMS kodlama",
+    "Şifreleme türü",
+    "Şifreli dosyanın adı",
+    "Parolasız giriş adresi",
+    "Pinti",
+  ],
+  English: [
+    "Order numbers",
+    "Name on card",
+    "Cardholder name",
+    "Card note",
+    "Discard number",
+    "Postal codes",
+    "PIN code",
+    "Promo codes",
+    "Passport number",
+    "Pins",
+    "Security question",
+  ],
+  German: [
+    "Fahrkartennummer",
+    "Bordkartennummer",
+    "Karteninhaber",
+    "Telefonnummer",
+    "Rechnungsprüfnummer",
+    "Buchungsbestätigungscode",
+    "Gutscheincodes",
+    "Passwortlos anmelden als",
+  ],
+  French: ["Numéro de téléphone", "N° de commande", "Nom sur la carte", "Codes postaux", "Mot-clé"],
+  Spanish: [
+    "Número de teléfono",
+    "N.º de pedido",
+    "Nombre en la tarjeta",
+    "Códigos postales",
+    "Contraste",
+  ],
+};
+
+test.each(Object.entries(ORDINARY_NAMES))(
+  "an ordinary field with a %s name that sounds alike stays readable",
+  async (_language, names) => {
+    expect(await coveredNames(names)).toEqual([]);
+  },
+);
 
 test("an ordinary field stays readable in the picture", async () => {
   const [first, second] = await Promise.all(
@@ -500,6 +672,62 @@ test("a text counts in a frame of another site, once it is shown", async () => {
   expect(timesTold(peer.seen, "q-5")).toBe(0);
   await frame.evaluate(() => document.querySelector("#late")?.removeAttribute("hidden"));
   expect(await happened(peer, "q-5")).toMatchObject({ question: "q-5" });
+});
+
+test.each([
+  ["is hidden", "Signed <span hidden>in</span>"],
+  ["has no box", 'Signed <span style="display: none">in</span>'],
+  ["is invisible", 'Signed <span style="visibility: hidden">in</span>'],
+  ["is transparent", 'Signed <span style="opacity: 0">in</span>'],
+  ["is in a transparent part", '<div style="opacity: 0"><b>Signed</b> in</div>'],
+  ["is folded away", "<details><summary>Signed</summary> in</details>"],
+  [
+    "is skipped",
+    'Signed <span style="content-visibility: hidden; display: inline-block">in</span>',
+  ],
+])("a text is told once all of it is shown, not while a part %s", async (_state, markup) => {
+  const screen = await open("account");
+  const { page, peer } = screen;
+  await page.evaluate((shown) => {
+    document.body.innerHTML = shown;
+  }, markup);
+  await expects(screen, "q-10", { type: "text", text: "signed in" });
+  await Bun.sleep(700);
+  const early = timesTold(peer.seen, "q-10");
+  await page.evaluate(() => {
+    document.body.innerHTML = "<p>Signed <b>in</b></p>";
+  });
+  await happened(peer, "q-10");
+  expect(early).toBe(0);
+});
+
+test.each([
+  ["around a hidden part", "Signed <span hidden>out, not </span>in"],
+  ["beside a hidden copy", "<div>Signed <i hidden>Signed in</i>in</div>"],
+  ["without a box of its own", '<div style="display: contents">Signed in</div>'],
+  ["on a button", '<input type="submit" value="Signed in">'],
+])("a text that is shown %s is told", async (_place, markup) => {
+  const screen = await open("account");
+  await screen.page.evaluate((shown) => {
+    document.body.innerHTML = shown;
+  }, markup);
+  await expects(screen, "q-11", { type: "text", text: "Signed in" });
+  expect(await happened(screen.peer, "q-11")).toMatchObject({ question: "q-11" });
+});
+
+const SHADOWS = process.env.WEB_AGENT_ENGINE === "playwright" ? ["open"] : ["open", "closed"];
+
+test.each(SHADOWS)("a text shown in an %s shadow root is told", async (kind) => {
+  const screen = await open("account");
+  await screen.page.evaluate((mode) => {
+    const host = document.createElement("div");
+    host.innerHTML = "<b>in</b>";
+    host.attachShadow({ mode: mode === "closed" ? "closed" : "open" }).innerHTML =
+      mode === "closed" ? "<p>Welcome in</p>" : "<p>Welcome <slot></slot></p>";
+    document.body.replaceChildren(host);
+  }, kind);
+  await expects(screen, "q-12", { type: "text", text: "Welcome in" });
+  expect(await happened(screen.peer, "q-12")).toMatchObject({ question: "q-12" });
 });
 
 test("a forgotten question is not told", async () => {

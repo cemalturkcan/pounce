@@ -55,7 +55,7 @@ request is answered once, with `done` or `error`, both with its `id`. `to` in `d
 - Requests for one tab are carried out in the order in which they came. Only `give`, `take` and `close` pass a `take` that
   still waits. **Filled:** A `close` passes every request of its tab that still runs or waits, such as a `give` or a
   `copy` in a page that hangs: the one that runs is `cancelled`, and those behind it find the tab closed. The mark of a
-  `secret` stays.
+  `secret` stays. The answer to a dialog passes them too, because the page does nothing else until it has it.
 - An answer can take as long as it needs. There is no time limit.
 
 | Error               | Means                                                                                               |
@@ -137,7 +137,8 @@ A tab:
   memory, and goes with its session and the last of its tabs. `move` takes it to the new session when that has none yet.
 - **Filled:** The place of a tab is settled when it opens. A tool that would take it to an address of the other kind is refused
   and told to open a new tab. A page with the shared cookies that leads to a local address gets no
-  answer there, also in a frame at any depth or in a popup, and the agent is told; pounce goes by the name in the address then, and lets one without a dot pass. The tabs a page opens have the cookies of their opener.
+  answer there, also in a frame at any depth or in a popup, and the agent is told; pounce goes by the name in the address then,
+  so one that only leads to a local IP address passes. The tabs a page opens have the cookies of their opener.
 - **Filled:** `navigate` with `clean: true`, and `openTab(url, "clean")` in a script, open a tab with cookies of its own, for any
   address. They go when it and the tabs its pages opened are closed. The owner's browser has none.
 - **A tab goes with its session**, unless it is kept or the owner has it. One of an ended session closes as soon as it is
@@ -237,7 +238,8 @@ A tab:
   asked for it. The page gets back the size it had, also the one of a device that an agent emulates.
 - **Filled:** During a drag, consecutive sizes waiting on the same connection for the same hold are applied once, at the
   last size. Each request gets the result of that change, in order. A return to the original size is a separate step.
-- **Filled:** While a dialog is open the page takes no input: `input`, `go` and `copy` are `stale` until it is answered. An
+- **Filled:** While a dialog is open the page takes no input: `input`, `go`, `copy`, `fit` and the `answer` to another question are
+  `stale` until it is answered, and that question stays open. An
   `input` or `go` that opens one is `done` at once. A tab can be taken and given back while its dialog is open.
 
 An `action` by its `type`:
@@ -265,7 +267,7 @@ the address names it. A text holds when the page shows it, in a frame too. What 
 comes once, and the question is forgotten with it. `expect` for a secret tab is `secret`.
 
 - **Filled:** Each value named after `?` has to be there; others may stand beside it, in any order. What follows `#` counts only
-  when it is named too. A text is found whatever its case, and not while it is hidden. What is no address is `invalid`.
+  when it is named too. A text is found whatever its case, and not while a part of it is hidden or fully transparent. What is no address is `invalid`.
 - **Filled:** `expect` does not wait behind a `take` of its tab. For a question that is expected already the new one replaces the
   old. `happened` goes to the connection that asked, whoever has the tab, and never comes after the `done` of `forget`. An
   expectation ends with its tab, without a word.
@@ -280,7 +282,7 @@ What the owner typed into a password, card or code field while they had the tab 
 the tab is given back, however short it is. In a text `<covered>` stands in its place, in a picture a grey area.
 
 - **Filled:** Such a field is one of type `password`, also after the page turned it into plain text; one whose `autocomplete` is a
-  password, a code or a card; one whose name, label or placeholder says so in English, Turkish, German, French or Spanish; and
+  password, a code or a card; one whose name, label or placeholder says so in English, Turkish, German, French or Spanish, also with an ending or in a compound; and
   four or more boxes of one character. The same fields count for `typed` and `privateTyped`.
 - **Filled:** The page itself is covered before the agents have it, so screenshots, recordings, prints and the pictures of a
   `watch` all show the cover. The next `take` uncovers it for the owner. A copy of the value elsewhere in that document, as
@@ -330,7 +332,8 @@ tab that cannot be closed stays shut.
 | `app`            | `link`                                                                                               | nothing: no app is opened                                   |
 
 - **Filled:** After the `download` messages of a new connection comes an `asks` for each question that is still open. A
-  question ends with its document, its frame, its field and its tab too, and with the use of another field.
+  question ends with its document, its frame, its field and its tab too, and with the use of another field. The field of a
+  `file` has ended when it is disabled or taken off the page; one that never stood in the page stays.
 - **Filled:** An answer of another `type`, a date outside of `min` and `max`, an option that is disabled or not there, two
   options or files where one is asked for, and a path that is not absolute are `invalid`; the question stays open.
 - **Filled:** No picker of the browser opens in a tab that is shown, not for the agents either; they set a field with `fill`.
