@@ -1,3 +1,4 @@
+import { ScreenSessions, guardedInit } from "./screen-sessions.ts";
 import { agentFront } from "../screens/window.ts";
 import {
   closedToAgents,
@@ -26,7 +27,7 @@ import { mainWorldMember } from "./main-world.ts";
 import { OwnerAccess } from "./owner-access.ts";
 import { callMember, kindOf, ScriptHost, type ScriptOutcome, ThrownByScript } from "./host.ts";
 import { z } from "zod";
-import { isText, scriptFrames, wireError } from "./wire.ts";
+import { isObject, isText, scriptFrames, wireError } from "./wire.ts";
 import { dialogStatus } from "../browser/dialogs.ts";
 
 export type ScriptDeps = {
@@ -186,6 +187,7 @@ export async function runScript(
   const work = new AgentWork(
     options.interrupt ?? (() => void host.halt({ reason: "cancelled", message: INTERRUPTED })),
   );
+  const sessions = new ScreenSessions(manager, work);
   const drive = (target: Tab) => {
     if (beingRestored(target)) throw notRestored(target);
     work.enter(target);
@@ -338,7 +340,17 @@ export async function runScript(
                   ? !closedToAgents(candidate) && !beingRestored(candidate)
                   : !manager.screens && object !== ownerContext;
               });
-          if (manager.screens && method !== "newPage") {
+          if (
+            manager.screens &&
+            ![
+              "newPage",
+              "request",
+              "addCookies",
+              "grantPermissions",
+              "clearPermissions",
+              "newCDPSession",
+            ].includes(method)
+          ) {
             const browser = browserContext.browser();
             work.reach(manager, method === "browser" && browser ? browser : browserContext);
             if (method === "serviceWorkers")
@@ -347,8 +359,24 @@ export async function runScript(
           }
         }
         if (manager.screens) {
-          if (method === "newBrowserCDPSession" || method === "newCDPSession")
-            throw new ToolError("Raw CDP access is closed to scripts while screens are served.");
+          if (method === "storageState" && !browserContext) {
+            const requestContext = manager.agentsBrowser
+              ?.contexts()
+              .find((c) => c.request === object);
+            if (requestContext) work.reach(manager, requestContext);
+          }
+          if (method === "newCDPSession" && browserContext)
+            return (page) =>
+              sessions.attach(browserContext, isObject(page) ? manager.tabOf(page) : undefined);
+          const browser = manager.agentsBrowser;
+          if (method === "newBrowserCDPSession" && object === browser && browser)
+            return () => sessions.browser(browser);
+          if (method === "send") return sessions.sender(object);
+          if (method === "addInitScript")
+            return async (source, arg) => {
+              const script = await guardedInit(source, arg);
+              return allowed ? allowed(script) : callMember(object, method, [script]);
+            };
           if (
             object === manager.agentsBrowser &&
             ["browserType", "newPage", "newContext"].includes(method)
@@ -369,7 +397,6 @@ export async function runScript(
           return () => openTab(undefined, "agents", browserContext);
         const ownerTab = manager.tabOf(object);
         if (manager.screens && ownerTab) {
-          if (method === "request") work.reach(manager, ownerTab.page.context());
           if (method === "goBack" || method === "goForward")
             return async (...args: unknown[]) => {
               await hasHistoryEntry(manager, ownerTab, method === "goBack" ? "back" : "forward");
@@ -482,6 +509,7 @@ export async function runScript(
       reason: "ended",
       message: "The script has already ended; browser objects from it can no longer be used.",
     });
+    await sessions.release();
     await host.release();
     await ownerAccess.release();
     work.end();

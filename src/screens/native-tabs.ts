@@ -85,12 +85,14 @@ export async function inspect(browser: Browser, worker: Worker): Promise<Place[]
     }),
   );
   const after = await positions(worker);
-  return after.map((tab) => {
-    const same = before.some(
-      (t) => t.id === tab.id && t.window === tab.window && t.index === tab.index,
-    );
-    return Object.assign(tab, { target: same ? targets.get(tab.id) : undefined });
-  });
+  if (
+    after.some(
+      (tab) =>
+        !before.some((t) => t.id === tab.id && t.window === tab.window && t.index === tab.index),
+    )
+  )
+    return inspect(browser, worker);
+  return after.map((tab) => Object.assign(tab, { target: targets.get(tab.id) }));
 }
 
 export async function nativeId(tab: Tab, worker: Worker) {

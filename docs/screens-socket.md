@@ -221,12 +221,12 @@ A tab:
 | `copy`    | `tab`, `hold`                                            | `done` has `text`, the selected text, empty without any                                                                               |
 | `fit`     | `tab`, `hold`, `size`                                    | gives the page this `width` and `height` for a while, with `null` the size it had                                                     |
 
-- **Filled:** A tool cannot reach a held or secret tab through its opener, a popup it opened earlier or a frame in
-  either page. The whole group stays closed to tools until no tab in it is held or secret, even if a tab in the middle
-  has closed. This does not give the owner a hold on the other tabs. Work on unrelated pages continues.
-- **Filled:** The same rule applies to calls that reach a whole cookie set or browser. Work with that reach must end
-  before confirmation. While screens are served, tools and scripts cannot open Chrome's own pages or extensions,
-  use raw DevTools sessions or get the screen extension's worker. They can still open `about:blank`.
+- **Filled:** Taking a tab or marking it secret also stops tools, scripts and recordings on pages that can reach it
+  through a live opener or frame. An ordinary `noopener` link does not join the pages. The agent hears when work or
+  intercept rules on a related page end. Unrelated pages, individual requests and site permissions keep working.
+- **Filled:** Tools cannot read a protected page through its cookie set or browser. A DevTools session for an open
+  page can work on that page; browser-wide sessions have to wait. While screens are served, agents cannot navigate
+  to Chrome or extension pages or use the extension worker. Pounce does not delete browser history.
 - **Taking.** The tab is `taking` until the action has ended; no new one of an agent begins there. When it cannot be ended,
   `take` has no answer yet. `take` once more tries again and gets the answer; the one before is `cancelled`. After `give` the
   agents have the tab as before, and the waiting `take` is `cancelled`.
@@ -315,10 +315,6 @@ tab that cannot be closed stays shut.
   a script left running. A failed request never removes the mark.
 - **Filled:** The tools omit these tabs from lists and session cleanup. No title or address of one goes into tab history.
   The live views use the private socket as before; the program on it serves only the owner's devices.
-- **Filled:** In the agents' shared profile the extension removes a secret tab's visits by their exact times, not by
-  address. Visits from other tabs stay, even to the same address. Only timestamps of unfinished deletions are saved
-  for the next start. Local and clean tabs have no persistent history. Nothing is deleted from the owner's personal
-  history; the tools cannot open it.
 - **Filled:** Closing the marked tab closes its later popups, including their popups, even when an intermediate tab
   is gone. A failed close can be requested again for a surviving tab. The mark outlives a socket, not the browser:
   after daemon death the old pages are gone and their ids cannot address new pages.

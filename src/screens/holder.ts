@@ -32,8 +32,8 @@ export class AgentWork {
     this.interrupt = interrupt;
   }
 
-  enter(target: Tab) {
-    const reason = refusal(target);
+  enter(target: Tab, operation?: string) {
+    const reason = refusal(target, operation);
     if (reason) throw new ToolError(reason);
     this.track(target);
   }
@@ -65,6 +65,8 @@ export class AgentWork {
   };
 }
 
+export const interruptedGroup = new WeakSet<Tab>();
+
 const pressed = new WeakMap<Tab, Map<string, () => Promise<void>>>();
 
 export function trackPress(tab: Tab, key: string, release?: () => Promise<void>) {
@@ -83,15 +85,25 @@ async function releaseInput(tab: Tab) {
   });
 }
 
-export async function stopAgents(tab: Tab, group: Tab[], signal?: AbortSignal) {
+export async function stopAgents(tab: Tab, manager?: BrowserManager, signal?: AbortSignal) {
   const context = tab.page.context();
   const browser = context.browser();
   const work = new Set([
-    ...group.flatMap((other) => [...(active.get(other) ?? [])]),
+    ...(active.get(tab) ?? []),
     ...(active.get(context) ?? []),
     ...((browser && active.get(browser)) || []),
   ]);
   for (const action of work) action.interrupt();
+  const group = manager ? await relatedTabs(manager, tab) : [tab];
+  signal?.throwIfAborted();
+  for (const other of group) {
+    if (other === tab) continue;
+    for (const action of active.get(other) ?? []) {
+      interruptedGroup.add(other);
+      if (!work.has(action)) action.interrupt();
+      work.add(action);
+    }
+  }
   const stopped = Promise.all([
     ...group.flatMap((other) => [stopConsent(other), finishInterceptions(other)]),
     ...[...work].map((action) => action.done),
@@ -102,7 +114,11 @@ export async function stopAgents(tab: Tab, group: Tab[], signal?: AbortSignal) {
   await Promise.all([
     stopTraces(tab),
     unlessDialog(tab, pauseConsole(tab)),
-    ...group.flatMap((other) => [finishRecording(other), clearRules(other)]),
+    ...group.map(async (other) => {
+      const affected = other.rules.length;
+      const [recording] = await Promise.all([finishRecording(other), clearRules(other)]);
+      if (other !== tab && (affected || recording)) interruptedGroup.add(other);
+    }),
   ]);
   signal?.throwIfAborted();
   await Promise.all(
@@ -198,7 +214,7 @@ export async function holder(
       screens.changed(tab);
     }
     if (signal.aborted) throw cancelled;
-    const stopped = stopAgents(tab, relatedTabs(tab), waiting.signal);
+    const stopped = stopAgents(tab, manager, waiting.signal);
     const interrupted = new Promise<never>((_, reject) => {
       if (waiting.signal.aborted) reject(cancelled);
       else waiting.signal.addEventListener("abort", () => reject(cancelled), { once: true });

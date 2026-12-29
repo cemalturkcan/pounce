@@ -155,7 +155,7 @@ async function manageCookies({ manager, store }: ToolDeps, input: StorageInput, 
       );
     const address = input.domain ? `http://${input.domain.replace(/^\./, "")}` : url;
     const context = tab?.page.context() ?? (await manager.contextFor(owner, address ?? ""));
-    await manager.agentContext(context).addCookies([
+    await context.addCookies([
       {
         name: input.key,
         value: input.value,

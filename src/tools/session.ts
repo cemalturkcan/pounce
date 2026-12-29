@@ -117,7 +117,6 @@ export function registerSessionTools(server: McpServer, deps: ToolDeps) {
 
   async function clearState(target: SiteTarget | undefined) {
     const context = await manager.ensureContext();
-    manager.agentProfile(context);
     const origin = target?.origin;
     const scope = origin ?? "all origins";
     const cleared = await manager.profile.clearGrants(context, origin);
@@ -216,12 +215,10 @@ export function registerSessionTools(server: McpServer, deps: ToolDeps) {
       }
       if (target && input.grant) {
         const context = await manager.ensureContext();
-        manager.agentProfile(context);
         await manager.profile.grant(context, target.origin, input.grant);
       }
       if (target && input.http_auth) {
         const context = await manager.ensureContext();
-        manager.agentProfile(context);
         const username = await secrets.get(input.http_auth, "username");
         const password = await secrets.get(input.http_auth, "password");
         registerSecret(redactor, input.http_auth, "password", password);

@@ -1,6 +1,3 @@
-import { existsSync } from "node:fs";
-import { join } from "node:path";
-import { finishVisits } from "../screens/visits.ts";
 import { watchPersonalTabs, openAccountTab, openPersonalTab } from "../screens/owner-tabs.ts";
 import { hasOtherWindow, nativeTab } from "../screens/window.ts";
 import {
@@ -8,9 +5,10 @@ import {
   closedToAgents,
   closePopups,
   hiddenTab,
-  joinOpener,
+  relatedTabs,
   refusal,
   checkNavigation,
+  internalAddress,
 } from "../screens/closed-tabs.ts";
 import type { ScreenTabs } from "../screens/tabs.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -230,15 +228,10 @@ export class BrowserManager {
     if (life.launches > 0) logEvent("browser_relaunch", { browser: name, launches: life.launches });
     let context: BrowserContext | undefined;
     try {
-      const recoverVisits =
-        this.screens &&
-        name === "agents" &&
-        existsSync(join(config.profileDir, "Default", "History"));
       context = await launchBrowser(life, this.screens !== undefined, () =>
         Boolean(this.windowOpener?.actions.length || this.windowOpener?.scripts?.size),
       );
       await this.prepare(context, life);
-      if (recoverVisits) await finishVisits(context, config.dataDir);
       life.context = context;
       context.on("close", () => this.reset(life));
       life.launches += 1;
@@ -440,6 +433,18 @@ export class BrowserManager {
     if (this.screens && !this.openingBehind.has(url)) checkingOpener(tab, true);
     this.tabs.set(tab.id, tab);
     this.byPage.set(page, tab);
+    if (this.screens && life.name === "agents")
+      page.on("framenavigated", (frame) => {
+        if (
+          frame === page.mainFrame() &&
+          tab.screen &&
+          !tab.screen.holder &&
+          !tab.screen.secret &&
+          (tab.actions.length || tab.scripts?.size) &&
+          internalAddress(frame.url(), "document")
+        )
+          void page.close().catch(() => undefined);
+      });
     watchTab(tab, { ...this.host, profile: life.profile, config: life.config });
     if (life.name === "owner") {
       void session
@@ -483,6 +488,10 @@ export class BrowserManager {
           await identifying;
           await nativeTab(this, tab);
         }
+        if (this.screens && parent && closedToAgents(parent)) {
+          await identifying;
+          await relatedTabs(this, tab);
+        }
         checkingOpener(tab, false);
         const first = tab.documents[0];
         if (first && !first.url && !parent?.screen?.secret) first.url = page.url();
@@ -497,7 +506,6 @@ export class BrowserManager {
 
   private popupOpened(tab: Tab, parent: Tab, during: string) {
     tab.openerId = parent.id;
-    if (this.screens) joinOpener(tab, parent);
     if (parent.screen && this.screens) {
       void this.screens
         .opened(this, tab, parent)
@@ -669,14 +677,6 @@ export class BrowserManager {
       const shared = await this.ensureContext(browser);
       const context =
         browser === "agents" ? await this.cookies.contextFor(shared, owner, place) : shared;
-      if (
-        this.screens &&
-        context === shared &&
-        browser === "agents" &&
-        place.address &&
-        /^https?:/i.test(place.address)
-      )
-        await finishVisits(shared, this.config.dataDir);
       release = this.cookies.hold(context);
       const blank =
         browser === "agents"
@@ -724,10 +724,6 @@ export class BrowserManager {
   agentContext(context: BrowserContext) {
     if (this.screens) agentWork()?.reach(this, context);
     return context;
-  }
-
-  agentProfile(context: BrowserContext) {
-    if (this.screens) agentWork()?.reach(this, context.browser() ?? context);
   }
 
   async contextFor(owner: string, address: string) {
@@ -865,8 +861,6 @@ export class BrowserManager {
     }
     if (tab.page.isClosed()) return;
     try {
-      if (tab.screen?.secret && tab.browser === "agents" && context === this.lives.agents.context)
-        await finishVisits(context, this.config.dataDir);
       const closed = await withDeadline(tab.page.close(), CLOSE_TIMEOUT_MS);
       if (closed === TIMED_OUT)
         throw new ToolError(
@@ -1206,7 +1200,7 @@ function survivesEnd(tab: Tab) {
 }
 
 export function checkAgentClose(tab: Tab) {
-  const reason = refusal(tab);
+  const reason = refusal(tab, "tabs");
   if (reason) throw new ToolError(reason);
   if (tab.screen?.kept)
     throw new ToolError("The owner kept this tab open. Only the owner may close it.");

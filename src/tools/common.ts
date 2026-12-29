@@ -6,7 +6,7 @@ import { type BrowserManager, DRAW_WAIT_MS } from "../browser/manager.ts";
 import { explainPolicyBlock } from "../browser/chrome-policy.ts";
 import { untilAborted } from "../shared/async.ts";
 import { describeError, ToolError } from "../shared/errors.ts";
-import { AgentWork, INTERRUPTED } from "../screens/holder.ts";
+import { AgentWork, INTERRUPTED, interruptedGroup } from "../screens/holder.ts";
 import type { JobRunner } from "../script/jobs.ts";
 import { type Logger, newRequestId, summarizeInput } from "../log/logger.ts";
 import {
@@ -265,7 +265,7 @@ export function defineTool<
       ];
       const targets = ids.flatMap((id) => deps.manager.peekTab(id) ?? []);
       for (const target of targets) {
-        const reason = refusal(target);
+        const reason = refusal(target, spec.name);
         if (reason) return rejected(reason);
       }
       const unfinished = [...(fields?.tabs ?? []), ...(tabId ? [tabId] : [])]
@@ -280,6 +280,9 @@ export function defineTool<
         tab.owner !== UNCLAIMED_OWNER &&
         tab.owner !== ORPHANED_OWNER;
       const notes = [
+        tab && interruptedGroup.delete(tab)
+          ? "A related tab was taken or marked secret. Running scripts and recordings ended and intercept rules were removed."
+          : "",
         foreign ? `Note: ${tab.id} belongs to another session.` : "",
         moved ? `Note: the tab moved to ${shownUrl(moved)} since your last call.` : "",
       ].filter(Boolean);
@@ -301,7 +304,7 @@ export function defineTool<
       const interruption = new ToolError(INTERRUPTED);
       const ownerTake = new AbortController();
       const work = new AgentWork(() => ownerTake.abort(interruption));
-      for (const target of targets) work.enter(target);
+      for (const target of targets) work.enter(target, spec.name);
       const scope: CallScope = {
         work,
         signal: AbortSignal.any([extra.signal, takeover.signal, ownerTake.signal]),

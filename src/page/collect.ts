@@ -306,7 +306,7 @@ async function saveOne(
       return undefined;
     }
     if (!isDownloadError(error)) throw error;
-    const fetched = await fetchBody(manager.agentContext(page.context()), url, input.timeoutMs);
+    const fetched = await fetchBody(page.context(), url, input.timeoutMs);
     result.status = fetched.status;
     result.finalUrl = fetched.url;
     return saveBody(
@@ -324,8 +324,7 @@ async function saveOne(
     result.finalUrl = response.url();
     const body =
       bodyType.kind === "pdf"
-        ? (await fetchBody(manager.agentContext(page.context()), response.url(), input.timeoutMs))
-            .body
+        ? (await fetchBody(page.context(), response.url(), input.timeoutMs)).body
         : await response.body();
     return saveBody(dir, base, bodyType, body, input, result);
   }

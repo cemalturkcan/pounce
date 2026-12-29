@@ -543,6 +543,7 @@ export function registerTabTools(server: McpServer, deps: ToolDeps) {
     }
     const startedAt = Date.now();
     const previousUrl = tab.page.url();
+    if (input.url === "reload") checkNavigation(manager, previousUrl);
     const options = {
       waitUntil: input.wait_until ?? ("domcontentloaded" as const),
       timeout: input.timeout_ms,

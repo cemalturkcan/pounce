@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
 import type { Tab } from "../src/browser/tab.ts";
@@ -429,5 +429,27 @@ test("listening never opens the extension's capture page to agents", async () =>
     expect(result.text).toMatch(/browser pages/i);
   } finally {
     await peer.listen(first, false);
+  }
+});
+
+test("listen checks again when the preceding tab disappears", async () => {
+  const peer = connect();
+  expect(await peer.listen(first, true)).toMatchObject({ kind: "done" });
+  expect(await peer.listen(first, false)).toMatchObject({ kind: "done" });
+  const before = await tone(750);
+  const selected = await tone(1500);
+  const worker = soundWorker();
+  const evaluate = worker.evaluate.bind(worker);
+  const shift = spyOn(worker, "evaluate").mockImplementationOnce(async (expression: string) => {
+    const result = await evaluate(expression);
+    await before.page.close();
+    return result;
+  });
+  try {
+    expect(await peer.hear(selected)).toEqual([1500]);
+  } finally {
+    shift.mockRestore();
+    await selected.page.close();
+    await before.page.close();
   }
 });

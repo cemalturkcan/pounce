@@ -11,31 +11,51 @@ const INTERNAL = "Internal browser pages are closed to tools while screens are s
 const observed = new WeakSet<Tab>();
 const groups = new WeakMap<Tab, Set<Tab>>();
 
-export function relatedTabs(tab: Tab) {
-  return [...(groups.get(tab) ?? [tab])].filter((other) => !other.page.isClosed());
-}
-
-export function joinOpener(tab: Tab, opener: Tab) {
-  const group = groups.get(opener) ?? new Set([opener]);
-  if (!groups.has(opener)) opener.page.once("close", () => groups.get(opener)?.delete(opener));
-  if (!groups.has(tab)) tab.page.once("close", () => groups.get(tab)?.delete(tab));
-  groups.set(opener, group);
-  for (const child of groups.get(tab) ?? [tab]) {
-    group.add(child);
-    groups.set(child, group);
+export async function relatedTabs(manager: BrowserManager, tab: Tab) {
+  const { targetInfos } = await (await tab.session).send("Target.getTargets");
+  const tabs = manager.listTabs().filter((t) => t.page.context() === tab.page.context());
+  const byId = new Map(tabs.map((t) => [t.targetId, t]));
+  const links = new Map<Tab, Set<Tab>>();
+  for (const { targetId, openerId, openerFrameId, canAccessOpener } of targetInfos) {
+    if (!openerId) continue;
+    const child = byId.get(targetId),
+      parent = byId.get(openerId);
+    if (!child || !parent) continue;
+    const throughFrame =
+      openerFrameId &&
+      openerFrameId !== openerId &&
+      child.openerId &&
+      !manager.peekTab(child.openerId);
+    if (!canAccessOpener && !throughFrame) continue;
+    const family = links.get(parent) ?? new Set([parent]);
+    links.set(parent, family);
+    for (const member of links.get(child) ?? [child]) {
+      family.add(member);
+      links.set(member, family);
+    }
   }
+  for (const candidate of tabs) {
+    const group = links.get(candidate);
+    if (group) groups.set(candidate, group);
+    else groups.delete(candidate);
+  }
+  return [...(links.get(tab) ?? [tab])];
 }
 
-export function internalAddress(address: string) {
-  const url = address
-    .replace(/[\t\n\r]/g, "")
-    .trim()
-    .replace(/^(?:view-source:)+/i, "")
-    .trim();
-  return (
-    /^(?:chrome(?:-extension|-untrusted|-search)?|devtools):/i.test(url) ||
-    (/^about:/i.test(url) && !/^about:blank(?:$|[?#])/i.test(url))
-  );
+export function internalAddress(
+  address: string,
+  kind: "navigation" | "document" = "navigation",
+): boolean {
+  if (
+    kind === "document" &&
+    (address === "chrome-error://chromewebdata/" || address === "about:srcdoc")
+  )
+    return false;
+  let url = URL.parse(address);
+  while (url?.protocol === "view-source:") url = URL.parse(url.pathname);
+  if (!url) return true;
+  if (url.protocol === "about:") return url.pathname.toLowerCase() !== "blank";
+  return !["http:", "https:", "data:", "blob:", "file:"].includes(url.protocol);
 }
 
 export function checkNavigation(manager: BrowserManager, address: string) {
@@ -45,12 +65,22 @@ export function checkNavigation(manager: BrowserManager, address: string) {
 function direct(tab: Tab) {
   if (tab.screen?.secret || checking.has(tab)) return SECRET_TAB;
   if (tab.screen?.holder) return OWNER_HAS_TAB;
-  if ((tab.screen || observed.has(tab)) && internalAddress(tab.page.url())) return INTERNAL;
   return undefined;
 }
 
-export function refusal(tab: Tab) {
-  return direct(tab) ?? (groups.get(tab) && relatedTabs(tab).some(direct) ? RELATED : undefined);
+export function refusal(tab: Tab, operation?: string) {
+  const reason = direct(tab);
+  if (reason) return reason;
+  for (const other of groups.get(tab) ?? [])
+    if (!other.page.isClosed() && direct(other)) return RELATED;
+  if (
+    operation !== "navigate" &&
+    operation !== "tabs" &&
+    (tab.screen || observed.has(tab)) &&
+    internalAddress(tab.page.url(), "document")
+  )
+    return INTERNAL;
+  return undefined;
 }
 
 export function checkReach(manager: BrowserManager, target: BrowserContext | Browser) {
@@ -58,7 +88,7 @@ export function checkReach(manager: BrowserManager, target: BrowserContext | Bro
   for (const tab of manager.listTabs()) {
     const context = tab.page.context();
     if (target !== context && target !== context.browser()) continue;
-    const reason = refusal(tab);
+    const reason = direct(tab);
     if (reason) throw new ToolError(reason);
   }
 }

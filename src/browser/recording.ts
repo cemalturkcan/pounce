@@ -349,7 +349,9 @@ type RecordedTab = Pick<Tab, "id" | "page" | "documentAt">;
 const recordingOf = new WeakMap<RecordedTab, () => Promise<void>>();
 
 export async function finishRecording(tab: Tab) {
-  await recordingOf.get(tab)?.();
+  const finish = recordingOf.get(tab);
+  await finish?.();
+  return !!finish;
 }
 
 export class Recordings {
