@@ -454,6 +454,7 @@ export class BrowserManager {
           void page.close().catch(() => undefined);
       });
     watchTab(tab, { ...this.host, profile: life.profile, config: life.config });
+    if (this.screens) tab.birth = Promise.withResolvers();
     if (life.name === "owner") {
       void session
         .then((cdp) =>
@@ -472,10 +473,8 @@ export class BrowserManager {
     }
     if (url.startsWith(BEHIND_MARKER)) {
       const opened = this.openingBehind.get(url);
-      if (opened) {
-        if (this.screens) tab.birth = this.settleAlone(tab, life, identifying);
-        opened(tab);
-      } else {
+      if (opened) opened(tab);
+      else {
         tab.closingByTool = true;
         void page.close().catch(() => undefined);
       }
@@ -485,16 +484,15 @@ export class BrowserManager {
     const running = new Map(
       [...this.tabs.values()].map((candidate) => [candidate, [...candidate.actions]]),
     );
-    const birth = this.settleBirth(tab, life, identifying, running).catch(() => undefined);
-    if (this.screens) tab.birth = birth;
+    void this.settleBirth(tab, life, identifying, running).catch(() => this.settle(tab));
     return tab;
   }
 
-  private async settleAlone(tab: Tab, life: BrowserLife, identifying: Promise<void>) {
-    await identifying;
-    if (!tab.targetId) return;
-    life.groups.join(tab, tab.targetId);
-    tab.birth = undefined;
+  private settle(tab: Tab) {
+    if (!tab.birth) return;
+    if (tab.targetId) this.lives[tab.browser].groups.join(tab, tab.targetId);
+    tab.birth.resolve();
+    if (tab.group) tab.birth = undefined;
   }
 
   private async settleBirth(
@@ -510,9 +508,8 @@ export class BrowserManager {
       await identifying;
       if (tab.targetId) parent ??= this.pendingOpeners.get(tab.targetId);
       if (!parent && life.name === "agents") await nativeTab(this, tab);
-      if (tab.targetId) life.groups.join(tab, tab.targetId);
+      this.settle(tab);
       if (!tab.group) return;
-      tab.birth = undefined;
     }
     const first = tab.documents[0];
     if (first && !first.url && !parent?.screen?.secret) first.url = tab.page.url();
@@ -557,6 +554,7 @@ export class BrowserManager {
   private onClose(tab: Tab, reason?: CloseReason) {
     if (!this.tabs.delete(tab.id)) return;
     tab.group?.delete(tab);
+    tab.birth?.resolve();
     const told = reason ?? tab.closeReason;
     if (tab.screen && told) this.screens?.closed(tab, told);
     else if (tab.screen) void this.closeSeen(tab);
@@ -696,7 +694,7 @@ export class BrowserManager {
         browser === "agents" ? await this.cookies.contextFor(shared, owner, place) : shared;
       release = this.cookies.hold(context);
       const blank =
-        browser === "agents"
+        browser === "agents" && openedBy === "agent"
           ? await this.claimBlankTab(
               this.listTabs().filter((tab) => tab.page.context() === context),
               owner,
@@ -707,6 +705,7 @@ export class BrowserManager {
       tab.lastSeenUrl = undefined;
       if (this.screens) {
         try {
+          this.settle(tab);
           if (openedBy === "agent") agentWork()?.enter(tab);
           await this.screens.opened(this, tab, openedBy);
         } catch (cause) {
@@ -771,7 +770,7 @@ export class BrowserManager {
     if (!browser) {
       if (name === "owner") throw new ToolError("The owner's browser ended.");
       const tab = this.adopt(await context.newPage(), life);
-      await tab.birth;
+      await tab.birth?.promise;
       tab.owner = owner;
       return tab;
     }
@@ -799,18 +798,16 @@ export class BrowserManager {
           `The new tab did not open within ${ACTION_TIMEOUT_MS / 1000} s.`,
           "Try again; tabs shows the tabs that are open.",
         );
-      await tab.birth;
+      const { targetInfo } = await (await tab.session).send("Target.getTargetInfo");
+      tab.targetId = targetInfo.targetId;
       if (name === "owner") {
         try {
           life.checkWindow();
-          const openedId = (await (await tab.session).send("Target.getTargetInfo")).targetInfo
-            .targetId;
           const { windowId } = await session.send("Browser.getWindowForTarget", {
-            targetId: openedId,
+            targetId: tab.targetId,
           });
           if (life.windowId !== windowId)
             throw new ToolError("The tab did not open in the agents' window.");
-          tab.targetId = openedId;
           await protectAccountTab(await tab.session);
         } catch (cause) {
           await tab.page.close().catch(() => undefined);
@@ -896,7 +893,7 @@ export class BrowserManager {
 
   private async openKeeper(context: BrowserContext) {
     try {
-      await this.openBehind(context, UNCLAIMED_OWNER, "agents");
+      this.settle(await this.openBehind(context, UNCLAIMED_OWNER, "agents"));
     } catch (cause) {
       logEvent("keeper_tab_behind_failed", { error: messageOf(cause) }, "warn");
       this.adopt(await context.newPage(), this.lives.agents);

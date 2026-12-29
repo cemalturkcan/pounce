@@ -108,7 +108,7 @@ export type Tab = {
   downloads: { at: number; name: string; saving: Promise<string> }[];
   heldDownloads?: string[];
   openerId?: string;
-  birth?: Promise<void>;
+  birth?: ReturnType<typeof Promise.withResolvers<void>>;
   group?: Set<Tab>;
   lastSeenUrl?: string;
   title?: string;

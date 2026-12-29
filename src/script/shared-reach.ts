@@ -4,7 +4,16 @@ import type { AgentWork } from "../screens/holder.ts";
 import { listensTo, type PageEvents } from "./page-events.ts";
 import type { Callable } from "./wire.ts";
 
+const EMITTER_WITHOUT_CONTENT = [
+  "eventNames",
+  "getMaxListeners",
+  "listenerCount",
+  "off",
+  "removeListener",
+  "setMaxListeners",
+];
 const CONTEXT_WITHOUT_CONTENT = new Set([
+  ...EMITTER_WITHOUT_CONTENT,
   "addCookies",
   "browser",
   "clearCookies",
@@ -15,8 +24,6 @@ const CONTEXT_WITHOUT_CONTENT = new Set([
   "isClosed",
   "newCDPSession",
   "newPage",
-  "off",
-  "removeListener",
   "request",
   "setDefaultNavigationTimeout",
   "setDefaultTimeout",
@@ -26,14 +33,13 @@ const CONTEXT_WITHOUT_CONTENT = new Set([
   "setOffline",
 ]);
 const BROWSER_WITHOUT_CONTENT = new Set([
+  ...EMITTER_WITHOUT_CONTENT,
   "browserType",
   "close",
   "contexts",
   "isConnected",
   "newContext",
   "newPage",
-  "off",
-  "removeListener",
   "version",
 ]);
 const EVENTS_WITHOUT_CONTENT = new Set(["close", "context", "disconnected", "page"]);
@@ -52,6 +58,6 @@ export function reachShared(
       if (!EVENTS_WITHOUT_CONTENT.has(String(args[0]))) work.reach(manager, target);
       return member?.(...args);
     };
-  if (!known.has(method)) work.reach(manager, target);
+  if (!known.has(method) && !(method in Object.prototype)) work.reach(manager, target);
   return member;
 }

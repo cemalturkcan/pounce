@@ -32,7 +32,7 @@ export class PageEvents {
   private async hearsPage<Candidate>(page: Candidate) {
     if (!isObject(page)) return false;
     await Promise.resolve();
-    await this.manager.tabOf(page)?.birth;
+    await this.manager.tabOf(page)?.birth?.promise;
     return this.opens(page);
   }
 

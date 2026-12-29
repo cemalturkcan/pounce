@@ -2,6 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import type { Page } from "playwright-core";
 import { encodeMessage, type ServerMessage } from "../src/screens/messages.ts";
 import { repeatUntil } from "../src/shared/async.ts";
 import { startMcpHarness, useMcpHarness } from "../tests/mcpHarness.ts";
@@ -330,6 +331,9 @@ const chosen = (id: string) => {
     : [];
 };
 
+const filesOf = (field: Element) =>
+  field instanceof HTMLInputElement ? [...(field.files ?? [])].map(({ name }) => name) : [];
+
 test("a file goes to the site under its own name with its own bytes", async () => {
   const { page, tab, peer, take } = await open();
   const hold = await take();
@@ -393,16 +397,33 @@ test("an agent that attaches the file ends the question", async () => {
   expect(await over(peer, ask)).toEqual({ kind: "asked", tab, ask });
 });
 
-const FIELD_ENDS = [
-  ["is taken off the page", () => document.getElementById("file")?.remove()],
-  ["is disabled", () => document.getElementById("file")?.setAttribute("disabled", "")],
-] as const;
+async function choose(name: string) {
+  const file = path.join(harness.workDir, name);
+  await writeFile(file, name);
+  return { type: "file" as const, paths: [file] };
+}
 
-test.each(FIELD_ENDS)("a file question ends when its field %s", async (_end, change) => {
+test("a script that answers the chooser at once ends the question", async () => {
+  const { tab, peer } = await open();
+  const { paths } = await choose("at-once.txt");
+  const code = `page.on("filechooser", (chooser) => chooser.setFiles(${JSON.stringify(paths)}));
+    await page.click("#file"); await page.waitForFunction(() => document.body.dataset.change);`;
+  await harness.ok("run_script", { tab, code });
+  const { ask } = await asked(peer, tab, "file");
+  expect(await over(peer, ask)).toEqual({ kind: "asked", tab, ask });
+});
+
+const FILE_ENDS = {
+  "its field is taken off the page": (page) =>
+    page.locator("#file").evaluate((field) => field.remove()),
+  "its page loads again": async (page) => void (await page.reload()),
+} satisfies { [end: string]: (page: Page) => Promise<void> };
+
+test.each(Object.entries(FILE_ENDS))("a file question ends when %s", async (_end, change) => {
   const { page, tab, peer } = await open();
   await page.click("#file");
   const { ask } = await asked(peer, tab, "file");
-  await page.evaluate(change);
+  await change(page);
   expect(await over(peer, ask)).toEqual({ kind: "asked", tab, ask });
   const late = await connectPeer(harness);
   late.send({ kind: "forget", id: 1, question: "none" });
@@ -410,23 +431,114 @@ test.each(FIELD_ENDS)("a file question ends when its field %s", async (_end, cha
   expect(late.seen.filter((m) => m.kind === "asks" && m.ask === ask)).toEqual([]);
 });
 
-test("a file question ends with the use of another field", async () => {
-  const { page, tab, peer } = await open();
-  await page.click("#file");
+test.each([
+  ["goes to another page", (frame: Element) => frame.setAttribute("src", "/greeting-later")],
+  ["is taken off the page", (frame: Element) => frame.remove()],
+] as const)("a file question ends when its frame %s", async (_end, change) => {
+  const { page, tab, peer, frame } = await framed();
+  await frame.locator("#file").click();
   const { ask } = await asked(peer, tab, "file");
-  await page.click("#date");
+  await page.locator("iframe").evaluate(change);
   expect(await over(peer, ask)).toEqual({ kind: "asked", tab, ask });
 });
 
-test("a file question ends with the use of a field in another frame", async () => {
-  const { page, tab, peer, frame } = await framed();
+test("a file question ends when another frame of the tab opens one", async () => {
+  const { page, tab, peer, take, frame } = await framed();
+  const hold = await take();
+  await page.evaluate(() => {
+    document.body.insertAdjacentHTML("afterbegin", '<input id="outside" type="file">');
+  });
+  await page.click("#outside");
+  const { ask } = await asked(peer, tab, "file");
+  await frame.locator("#file").click();
+  expect(await over(peer, ask)).toEqual({ kind: "asked", tab, ask });
+  const next = await peer.next((m) => m.kind === "asks" && m.ask > ask);
+  if (next.kind !== "asks") throw new Error("No ask");
+  const answer = await choose("second.txt");
+  peer.send({ kind: "answer", id: 2, tab, hold, ask: next.ask, answer });
+  expect(await peer.done(2)).toMatchObject({ kind: "done" });
+  expect(await frame.locator("#file").evaluate(filesOf)).toEqual(["second.txt"]);
+});
+
+const OTHER_USES = {
+  "clicked a date": (page) => page.click("#date"),
+  "chose from a list": async (page) => void (await page.selectOption("#list", "a")),
+  "reached another file field with Tab and pressed a key there": async (page) => {
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Control+a");
+  },
+  "typed into a text": async (page) => {
+    await page.click("#note");
+    await page.keyboard.type("text");
+  },
+  "left the next field before letting go of Tab": async (page) => {
+    await page.keyboard.down("Tab");
+    await page.click("#place");
+    await page.keyboard.up("Tab");
+  },
+  "clicked a button and came back to the field": async (page) => {
+    await page.click("#place");
+    await page.focus("#file");
+    await page.keyboard.press("ArrowRight");
+  },
+  "saw the page change its address within itself": (page) =>
+    page.evaluate(() => history.pushState(null, "", "?later")),
+  "saw the page disable the field": (page) =>
+    page.locator("#file").evaluate((field) => field.setAttribute("disabled", "")),
+} satisfies { [use: string]: (page: Page) => Promise<void> };
+
+test.each(Object.entries(OTHER_USES))(
+  "a file goes to the field that asked after the owner %s",
+  async (_use, use) => {
+    const { page, tab, peer, take } = await open();
+    const hold = await take();
+    await page.evaluate(() => {
+      document.body.insertAdjacentHTML("beforeend", '<input id="note">');
+    });
+    await page.click("#file");
+    const { ask } = await asked(peer, tab, "file");
+    await use(page);
+    await Bun.sleep(300);
+    const answer = await choose("asked.txt");
+    peer.send({ kind: "answer", id: 2, tab, hold, ask, answer });
+    expect(await peer.done(2)).toMatchObject({ kind: "done" });
+    expect(await page.locator("#file").evaluate(filesOf)).toEqual(["asked.txt"]);
+  },
+);
+
+test("a file goes to the field a button asked for after Tab reached that field", async () => {
+  const { page, tab, peer, take } = await open();
+  const hold = await take();
+  await page.evaluate(() => {
+    const field = document.getElementById("file");
+    const button = Object.assign(document.createElement("button"), { id: "attach" });
+    button.addEventListener("click", () => {
+      if (field instanceof HTMLInputElement) field.showPicker();
+    });
+    field?.before(button);
+  });
+  await page.click("#attach");
+  const { ask } = await asked(peer, tab, "file");
+  await page.keyboard.press("Tab");
+  await Bun.sleep(300);
+  peer.send({ kind: "answer", id: 2, tab, hold, ask, answer: await choose("button.txt") });
+  expect(await peer.done(2)).toMatchObject({ kind: "done" });
+  expect(await page.locator("#file").evaluate(filesOf)).toEqual(["button.txt"]);
+});
+
+test("a file goes to the field that asked after the owner used a field in another frame", async () => {
+  const { page, tab, peer, take, frame } = await framed();
+  const hold = await take();
   await page.evaluate(() => {
     document.body.insertAdjacentHTML("afterbegin", '<input id="outside" type="file">');
   });
   await page.click("#outside");
   const { ask } = await asked(peer, tab, "file");
   await frame.locator("#date").click();
-  expect(await over(peer, ask)).toEqual({ kind: "asked", tab, ask });
+  await Bun.sleep(300);
+  peer.send({ kind: "answer", id: 2, tab, hold, ask, answer: await choose("outside.txt") });
+  expect(await peer.done(2)).toMatchObject({ kind: "done" });
+  expect(await page.locator("#outside").evaluate(filesOf)).toEqual(["outside.txt"]);
 });
 
 test("a file does not reach a field that left the page just before the answer", async () => {
@@ -530,63 +642,6 @@ test("a field that stands in the page only for its own click takes its file", as
   peer.send({ kind: "answer", id: 2, tab, hold, ask, answer: { type: "file", paths: [file] } });
   expect(await peer.done(2)).toMatchObject({ kind: "done" });
   await said("brief.txt");
-});
-
-test.each(["text", "file"])(
-  "a file question ends when the keyboard reaches another %s field",
-  async (type) => {
-    const { page, tab, peer } = await open();
-    await page.evaluate((kind) => {
-      const next = Object.assign(document.createElement("input"), { type: kind });
-      document.getElementById("file")?.after(next);
-    }, type);
-    await page.click("#file");
-    const { ask } = await asked(peer, tab, "file");
-    await page.keyboard.press("Tab");
-    expect(await over(peer, ask)).toEqual({ kind: "asked", tab, ask });
-  },
-);
-
-test.each(["date", "files"])(
-  "a file question ends with a key in the field %s that the page chose",
-  async (other) => {
-    const { page, tab, peer } = await open();
-    await page.click("#file");
-    const { ask } = await asked(peer, tab, "file");
-    await page.evaluate((id) => document.getElementById(id)?.focus(), other);
-    await page.keyboard.press("Control+a");
-    expect(await over(peer, ask)).toEqual({ kind: "asked", tab, ask });
-  },
-);
-
-test("a file question of a button ends when the keyboard reaches a file field", async () => {
-  const { page, tab, peer } = await open();
-  await page.evaluate(() => {
-    const field = document.getElementById("file");
-    const button = Object.assign(document.createElement("button"), { id: "attach" });
-    button.addEventListener("click", () => field?.click());
-    document.getElementById("files")?.before(button);
-    field?.setAttribute("hidden", "");
-  });
-  await page.click("#attach");
-  const { ask } = await asked(peer, tab, "file");
-  await page.keyboard.press("Tab");
-  expect(await over(peer, ask)).toEqual({ kind: "asked", tab, ask });
-});
-
-test("a file question stays while the keyboard reaches a button and comes back", async () => {
-  const { page, tab, peer, take } = await open();
-  const hold = await take();
-  await page.evaluate(() => {
-    document.getElementById("file")?.insertAdjacentHTML("afterend", "<button>Next</button>");
-  });
-  await page.click("#file");
-  const { ask } = await asked(peer, tab, "file");
-  await page.keyboard.press("Tab");
-  await page.keyboard.press("Shift+Tab");
-  await Bun.sleep(300);
-  peer.send({ kind: "answer", id: 2, tab, hold, ask, answer: { type: "file", paths: [] } });
-  expect(await peer.done(2)).toEqual({ kind: "done", to: "answer", id: 2 });
 });
 
 test("a list whose options were replaced ends with the answer that comes too late", async () => {

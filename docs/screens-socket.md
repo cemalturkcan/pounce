@@ -225,11 +225,12 @@ A tab:
   closes them until it is over. What is related is settled once, when a tab opens: one that a page opened without
   `noopener` belongs to the group of its opener for good, every other tab starts a group. An opener set to `null`, a
   closed tab between two others or a navigation changes nothing. A tab that is still opening counts as one of its opener's
-  group, and a `take` or `secret` in that moment waits until it is settled. The agent hears when work or
+  group, and a `take` or `secret` in that moment waits until it is settled or closed. The agent hears when work or
   intercept rules on a related page end. Unrelated pages, individual requests and site permissions keep working.
 - **Filled:** Tools cannot read a protected page through its cookie set or browser: listeners for requests, responses or
   the console, routes, cookies and browser-wide DevTools sessions have to wait, and a script that uses one is ended by a
-  `take`. What hands out nothing of a page, such as the event `page`, timeouts or the version of the browser, goes on. A
+  `take`. What hands out nothing of a page, such as the event `page`, the number of listeners, timeouts or the version of
+  the browser, goes on. The event `page` passes over a tab that opens in the owner's hand or secret. A
   DevTools session for an open page or one of its frames can use every domain that works on that page; it reads and sets
   cookies while no tab with the same cookies is protected. While screens are served, agents cannot navigate
   to Chrome or extension pages or use the extension worker. Pounce does not delete browser history.
@@ -347,10 +348,13 @@ tab that cannot be closed stays shut.
 | `app`            | `link`                                                                                               | nothing: no app is opened                                   |
 
 - **Filled:** After the `download` messages of a new connection comes an `asks` for each question that is still open. A
-  question ends with its document, its frame, its field and its tab too, and with the use of another field. The field of a
-  `file` has ended when it is disabled or taken off the page; one that is not in the page when the question comes stays,
-  because many pages make one for a single click. Reaching another field with Tab counts as its use, another `file` field
-  too, and so does any key in it.
+  question ends with its document, its frame and its tab too. A `list`, a `date` and a `colour` also end when their field is
+  disabled or hidden and when the owner goes on to something else in the same document.
+- **Filled:** A `file` question is modal like Chrome's own chooser: it belongs to the field that opened it, and the file always
+  goes to that field. It ends only when it is answered or called off, when another chooser opens in the same tab, when its
+  field has left the document, when its frame went to another document or is gone, and with its tab. A click, a key or Tab
+  elsewhere, the use of another field and a field that is disabled meanwhile leave it open. A field that is not in the page
+  when the question comes keeps it, because many pages make one for a single click.
 - **Filled:** An answer of another `type`, a date outside of `min` and `max`, an option that is disabled or not there, two
   options or files where one is asked for, and a path that is not absolute are `invalid`; the question stays open.
 - **Filled:** No picker of the browser opens in a tab that is shown, not for the agents either; they set a field with `fill`.

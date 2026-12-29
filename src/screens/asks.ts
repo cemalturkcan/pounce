@@ -27,7 +27,6 @@ type Open = {
   message: AsksMessage;
   world?: World;
   inPage?: number;
-  frame?: Frame | null;
   answer?: (answer: OwnerAnswer) => Promise<Verdict>;
 };
 
@@ -45,7 +44,6 @@ const told = z.union([
   }),
   z.object({ link: z.string().min(1) }),
   z.object({ print: z.literal(true) }),
-  z.object({ used: z.literal(true) }),
 ]);
 const verdict = z.enum(["done", "invalid", "stale"]);
 const dialogKind = z.enum(["alert", "confirm", "prompt", "beforeunload"]);
@@ -53,7 +51,7 @@ const dialogKind = z.enum(["alert", "confirm", "prompt", "beforeunload"]);
 export class Asks {
   private readonly tell: Send;
   private readonly open = new Map<number, Open>();
-  private readonly uses = new WeakMap<Tab, number>();
+  private readonly choosers = new WeakMap<Tab, FileChooser>();
   private last = 0;
 
   constructor(tell: Send) {
@@ -102,12 +100,10 @@ export class Asks {
       void this.file(tab, chooser).catch(ignore);
     });
     page.on("response", (response) => this.sentToApp(tab, response));
-    page.on("framedetached", (frame) => this.endWhere(tab, (open) => open.frame === frame));
     const frames = new Set<Frame>();
     const follow = (frame: Frame) => {
-      if (frame === page.mainFrame()) return;
-      this.endWhere(tab, (open) => open.frame === frame);
-      if (!frames.has(frame)) void this.watchFrame(tab, manager, frame, frames).catch(ignore);
+      if (frame !== page.mainFrame() && !frames.has(frame))
+        void this.watchFrame(tab, manager, frame, frames).catch(ignore);
     };
     page.on("framenavigated", follow);
     await this.install(tab, manager, session);
@@ -186,7 +182,6 @@ export class Asks {
     else if ("wants" in message)
       this.end(this.show(tab, { type: "permission", wants: message.wants }));
     else if ("link" in message) this.end(this.show(tab, { type: "app", link: message.link }));
-    else if ("used" in message) this.use(tab);
     else
       void this.print(tab, manager, world).catch((cause: unknown) =>
         logEvent("print_failed", { tab: tab.id, error: messageOf(cause) }, "warn"),
@@ -214,16 +209,11 @@ export class Asks {
     );
   }
 
-  private use(tab: Tab) {
-    const use = (this.uses.get(tab) ?? 0) + 1;
-    this.uses.set(tab, use);
-    this.endWhere(tab, ({ message }) => message.asks.type === "file");
-    return use;
-  }
-
   private async file(tab: Tab, chooser: FileChooser) {
-    const use = this.use(tab);
+    this.choosers.set(tab, chooser);
+    this.endWhere(tab, ({ message }) => message.asks.type === "file");
     const element = chooser.element();
+    const answered = element.evaluate(untilAnswered).catch(ignore);
     const { accept, folder, placed } = await element.evaluate((field) => ({
       ...(field instanceof HTMLInputElement
         ? { accept: field.accept, folder: field.webkitdirectory }
@@ -232,18 +222,10 @@ export class Asks {
     }));
     const stays = () =>
       element
-        .evaluate(
-          (field, wasPlaced) =>
-            field instanceof HTMLInputElement &&
-            field.type === "file" &&
-            !field.matches(":disabled") &&
-            (field.isConnected || !wasPlaced),
-          placed,
-        )
+        .evaluate((field, wasPlaced) => field.isConnected || !wasPlaced, placed)
         .catch(() => false);
-    const frame = await element.ownerFrame();
     const multiple = chooser.isMultiple();
-    if (!(await stays()) || this.uses.get(tab) !== use) return;
+    if (this.choosers.get(tab) !== chooser) return;
     const ask = this.show(
       tab,
       {
@@ -253,14 +235,13 @@ export class Asks {
         folder,
       },
       {
-        frame,
         answer: async (answer) => {
           if (answer.type !== "file") return "invalid";
           const { paths } = answer;
           if (!paths.every((entry) => path.isAbsolute(entry))) return "invalid";
           if (paths.length > 1 && (folder || !multiple)) return "invalid";
           if (folder && tab.browser === "agents") await tab.page.bringToFront();
-          if (!(await stays()) || this.uses.get(tab) !== use) return "stale";
+          if (!(await stays())) return "stale";
           if (paths.length) await chooser.setFiles(paths);
           else await element.dispatchEvent("cancel");
           return "done";
@@ -273,6 +254,8 @@ export class Asks {
       else this.end(ask);
     };
     void look();
+    await answered;
+    this.end(ask);
   }
 
   private sentToApp(tab: Tab, response: Response) {
@@ -299,6 +282,19 @@ export class Asks {
 }
 
 const ignore = () => undefined;
+
+function untilAnswered(field: Node) {
+  const files = () => (field instanceof HTMLInputElement ? [...(field.files ?? [])] : []);
+  const before = files();
+  return new Promise<void>((resolve) => {
+    const changed = () => {
+      if (files().every((file) => before.includes(file))) return;
+      field.removeEventListener("change", changed, true);
+      resolve();
+    };
+    field.addEventListener("change", changed, true);
+  });
+}
 
 async function answerAsk(
   context: ScreenContext,

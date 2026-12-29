@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
-import { repeatUntil } from "../src/shared/async.ts";
-import type { Tab } from "../src/browser/tab.ts";
+import type { BrowserContext, Page } from "playwright-core";
+import { repeatUntil, sleep } from "../src/shared/async.ts";
+import { ORPHANED_OWNER, type Tab } from "../src/browser/tab.ts";
 import type { Job } from "../src/script/jobs.ts";
 import { soundExtension } from "../src/screens/extension/index.ts";
 import { startMcpHarness, useMcpHarness, type McpHarness } from "../tests/mcpHarness.ts";
@@ -980,6 +981,74 @@ for (const kind of ["take", "secret"] as const)
     }
   });
 
+function gateSessions(context: BrowserContext, gates: Promise<void>[]) {
+  const attach = context.newCDPSession.bind(context);
+  return spyOn(context, "newCDPSession").mockImplementation(async (page) => {
+    await gates.shift();
+    return attach(page);
+  });
+}
+
+async function openingPopup(root: Tab) {
+  const opening = root.page.waitForEvent("popup");
+  await root.page.evaluate(() => void window.open("about:blank"));
+  const page = await opening;
+  await repeatUntil(
+    async () => [...(root.group ?? [])].some((tab) => tab.page === page) || undefined,
+    { delayMs: () => 5 },
+  );
+  return page;
+}
+
+for (const kind of ["take", "secret"] as const)
+  test(kind + " goes on when a popup closes before it is known", async () => {
+    const peer = await connectPeer(harness);
+    const root = await open();
+    const never = Promise.withResolvers<void>();
+    const monitor = gateSessions(root.page.context(), [never.promise]);
+    try {
+      const page = await openingPopup(root);
+      const confirmed = closeAccess(peer, root, kind).then(() => "confirmed");
+      await sleep(100);
+      await page.close();
+      expect(await Promise.race([confirmed, sleep(3000)])).toBe("confirmed");
+    } finally {
+      never.resolve();
+      monitor.mockRestore();
+      peer.socket.destroy();
+      await root.page.close();
+    }
+  });
+
+for (const kind of ["take", "secret"] as const)
+  test(kind + " waits for a popup that opened while another one closed", async () => {
+    const peer = await connectPeer(harness);
+    const root = await open();
+    const never = Promise.withResolvers<void>();
+    const known = Promise.withResolvers<void>();
+    const monitor = gateSessions(root.page.context(), [never.promise, known.promise]);
+    const order: string[] = [];
+    try {
+      const first = await openingPopup(root);
+      const confirmed = closeAccess(peer, root, kind).then(() => order.push("confirmed"));
+      await sleep(100);
+      const second = await openingPopup(root);
+      await first.close();
+      await sleep(300);
+      order.push("known");
+      known.resolve();
+      await Promise.race([confirmed, sleep(3000)]);
+      expect(order).toEqual(["known", "confirmed"]);
+      await second.close();
+    } finally {
+      never.resolve();
+      known.resolve();
+      monitor.mockRestore();
+      peer.socket.destroy();
+      await root.page.close();
+    }
+  });
+
 test("a popup that is opening is as open as its opener", async () => {
   const root = await open();
   const context = root.page.context();
@@ -1057,6 +1126,140 @@ test("a listener for one page waits past a popup that is closed to tools", async
     await closePages(held, tab);
   }
 });
+
+const publicSite = "https://192.0.2.20/";
+
+async function openForOwner(peer: Peer, browser: "agents" | "owner", address: string) {
+  peer.send({ kind: "open", id: 1, session: "stdio", browser, address });
+  const answer = await peer.done(1);
+  if (answer.kind !== "done" || !("tab" in answer)) throw new Error("No tab");
+  return harness.deps.manager.getTab(answer.tab);
+}
+
+async function openIn(browser: "agents" | "owner") {
+  if (browser === "agents") return open();
+  const context = await harness.deps.manager.ensureContext("owner");
+  await context.route(publicSite + "**", (route) =>
+    route.fulfill({ contentType: "text/html", body: "<title>Public</title>" }),
+  );
+  const id = openedTab(await harness.ok("navigate", { browser, url: publicSite }));
+  return harness.deps.manager.getTab(id);
+}
+
+for (const browser of ["agents", "owner"] as const)
+  for (const listen of [
+    'context.on("page", hear)',
+    'context.once("page", hear)',
+    'context.waitForEvent("page").then(hear)',
+  ])
+    test(listen + " passes over a tab the owner opens in the browser of " + browser, async () => {
+      const peer = await connectPeer(harness);
+      const tab = await openIn(browser);
+      const started = await harness.call("run_script", {
+        tab: tab.id,
+        background: true,
+        code:
+          "const heard = Promise.withResolvers(); const hear = (p) => heard.resolve(tabId(p));" +
+          listen +
+          '; log("ready"); log(await heard.promise)',
+      });
+      const job = harness.deps.jobs.get(String(started.structured?.jobId));
+      try {
+        await logged(job, "ready");
+        const address = browser === "agents" ? fixture.url : publicSite;
+        const own = await openForOwner(peer, browser, address);
+        const child = await popup(peer, tab);
+        await job.finished;
+        expect(job.recentLogs).toEqual(["ready", child.id]);
+        await closePages(own, child);
+      } finally {
+        await harness.call("run_script", { job: job.id, cancel: true });
+        peer.socket.destroy();
+        await closePages(tab);
+      }
+    });
+
+function orphaned(page: Page) {
+  const tab = harness.deps.manager.tabOf(page);
+  if (!tab) throw new Error("Missing tab");
+  tab.owner = ORPHANED_OWNER;
+  return tab;
+}
+
+test("a script that knows an empty tab goes on when the owner opens one", async () => {
+  const peer = await connectPeer(harness);
+  const tab = await open();
+  const started = await harness.call("run_script", {
+    tab: tab.id,
+    background: true,
+    code: 'context.on("page", (p) => log(tabId(p))); log("ready"); await page.waitForFunction(() => document.title === "go"); log("went on")',
+  });
+  const job = harness.deps.jobs.get(String(started.structured?.jobId));
+  await logged(job, "ready");
+  const empty = await tab.page.context().newPage();
+  const { id: known } = orphaned(empty);
+  try {
+    await logged(job, known);
+    const own = await openForOwner(peer, "agents", fixture.url);
+    await tab.page.evaluate(() => {
+      document.title = "go";
+    });
+    await job.finished;
+    expect(job.recentLogs).toEqual(["ready", known, "went on"]);
+    await closePages(own);
+  } finally {
+    await harness.call("run_script", { job: job.id, cancel: true });
+    peer.socket.destroy();
+    await empty.close();
+    await closePages(tab);
+  }
+});
+
+test("the empty tab that stays after the last one closed is open to tools", async () => {
+  const { manager } = harness.deps;
+  const shared = await manager.ensureContext("agents");
+  const inShared = () => manager.listTabs().filter((tab) => tab.page.context() === shared);
+  const last = await manager.openTab("stdio");
+  await Promise.all(inShared().map((tab) => tab !== last && tab.page.close()));
+  await manager.closeTab(last.id);
+  const [keeper] = inShared();
+  if (!keeper) throw new Error("Missing tab");
+  await harness.ok("evaluate", { tab: keeper.id, expression: "1" });
+});
+
+for (const target of ["context", "context.browser()"])
+  for (const use of [
+    'listenerCount("close")',
+    "eventNames()",
+    "getMaxListeners()",
+    "setMaxListeners(20)",
+    "toString()",
+    'hasOwnProperty("page")',
+  ])
+    test(target + "." + use + " does not tie a script to a tab the owner takes", async () => {
+      const peer = await connectPeer(harness);
+      const tab = await open();
+      const other = await open();
+      const started = await harness.call("run_script", {
+        tab: tab.id,
+        background: true,
+        code: `${target}.${use}; log("ready"); await page.waitForFunction(() => document.title === "go"); ${target}.${use}; log("went on")`,
+      });
+      const job = harness.deps.jobs.get(String(started.structured?.jobId));
+      try {
+        await logged(job, "ready");
+        await closeAccess(peer, other, "take");
+        await tab.page.evaluate(() => {
+          document.title = "go";
+        });
+        await job.finished;
+        expect(job.recentLogs).toEqual(["ready", "went on"]);
+      } finally {
+        await harness.call("run_script", { job: job.id, cancel: true });
+        peer.socket.destroy();
+        await closePages(tab, other);
+      }
+    });
 
 test("a live popup given back before its opener stays closed to tools", async () => {
   const peer = await connectPeer(harness);

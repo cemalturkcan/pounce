@@ -9,9 +9,12 @@ export const OWNER_HAS_TAB = "The owner has this tab in hand.";
 const RELATED = "This tab is related to a tab the owner has in hand or marked secret.";
 const INTERNAL = "Internal browser pages are closed to tools while screens are served.";
 
-export async function settledGroup(tab: Tab) {
-  await Promise.all(Array.from(tab.group ?? [], (other) => other.birth));
-  return [...new Set([tab, ...(tab.group ?? [])])];
+export async function settledGroup(tab: Tab): Promise<Tab[]> {
+  const group = [...(tab.group ?? [])].filter((other) => !other.page.isClosed());
+  const opening = group.find((other) => other.birth);
+  if (!opening) return [...new Set([tab, ...group])];
+  await opening.birth?.promise;
+  return settledGroup(tab);
 }
 
 export function internalAddress(

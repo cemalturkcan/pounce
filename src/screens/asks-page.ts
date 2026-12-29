@@ -21,12 +21,10 @@ export function watchPage(report: (text: string) => void, channel: string) {
   type Picker = { ask: number; field: Field; answer: (answer: Chosen) => Verdict };
   type Field = HTMLInputElement | HTMLSelectElement;
   type Asks = Extract<ServerMessage, { kind: "asks" }>["asks"];
-  type Report = Told | { ask: number; asks: Asks } | { ended: number | undefined } | { used: true };
+  type Report = Told | { ask: number; asks: Asks } | { ended: number | undefined };
   const DATES = ["date", "datetime-local", "month", "time", "week"] as const;
   const WEB = /^(https?|about|blob|data|javascript|file|ftp|filesystem|view-source|chrome.*):$/;
-  const NO_VALUE = new Set(["button", "image", "reset", "submit"]);
   let last = 0;
-  let clicked: EventTarget | undefined;
   let picker: Picker | undefined;
   let watching: ReturnType<typeof setInterval> | undefined;
   const tell = (message: Report) => report(JSON.stringify(message));
@@ -40,7 +38,6 @@ export function watchPage(report: (text: string) => void, channel: string) {
 
   function open(field: Field, asks: Asks, answer: Picker["answer"]) {
     end();
-    tell({ used: true });
     last += 1;
     picker = { ask: last, field, answer };
     tell({ ask: last, asks });
@@ -66,22 +63,7 @@ export function watchPage(report: (text: string) => void, channel: string) {
       return option !== undefined && !option.disabled && !option.closest("optgroup")?.disabled;
     },
     fieldOf: (event: Event) => event.composedPath()[0],
-    takesValue(target: EventTarget | null | undefined) {
-      if (target instanceof HTMLInputElement)
-        return target.type === "file" ? target !== clicked : !NO_VALUE.has(target.type);
-      return (
-        target instanceof HTMLSelectElement ||
-        target instanceof HTMLTextAreaElement ||
-        (target instanceof HTMLElement && target.isContentEditable)
-      );
-    },
   };
-
-  function used(event: Event) {
-    const field = look.fieldOf(event);
-    const label = field instanceof Element ? field.closest("label")?.control : undefined;
-    if (event.isTrusted && (look.takesValue(field) || look.takesValue(label))) tell({ used: true });
-  }
 
   function openList(field: HTMLSelectElement) {
     const options = [...field.options].filter(
@@ -173,7 +155,6 @@ export function watchPage(report: (text: string) => void, channel: string) {
     (event) => {
       const field = look.fieldOf(event);
       if (picker && picker.field !== field) end();
-      used(event);
       if (!event.isTrusted || event.button !== 0 || !(field instanceof HTMLSelectElement)) return;
       if (field.matches(":disabled") || !look.dropsDown(field)) return;
       event.preventDefault();
@@ -187,7 +168,6 @@ export function watchPage(report: (text: string) => void, channel: string) {
     "keydown",
     (event) => {
       const field = look.fieldOf(event);
-      used(event);
       if (event.key === "Escape") end(field);
       const steps = event.key === "ArrowDown" || event.key === "ArrowUp";
       const opens =
@@ -200,18 +180,9 @@ export function watchPage(report: (text: string) => void, channel: string) {
   );
 
   window.addEventListener(
-    "keyup",
-    (event) => {
-      if (event.key === "Tab") used(event);
-    },
-    true,
-  );
-
-  window.addEventListener(
     "click",
     (event) => {
       const field = look.fieldOf(event);
-      clicked = field;
       if (field instanceof HTMLInputElement) {
         const wanted = field.type === "color" ? navigator.userActivation.isActive : event.isTrusted;
         if (wanted && openPicker(field)) event.preventDefault();
@@ -228,16 +199,7 @@ export function watchPage(report: (text: string) => void, channel: string) {
   );
 
   for (const type of ["input", "change"])
-    window.addEventListener(
-      type,
-      (event) => {
-        const field = look.fieldOf(event);
-        end(field);
-        if (type === "input") used(event);
-        else if (field instanceof HTMLInputElement && field.type === "file") tell({ used: true });
-      },
-      true,
-    );
+    window.addEventListener(type, (event) => end(look.fieldOf(event)), true);
   window.addEventListener(
     "blur",
     (event) => end(event.target === window ? undefined : event.target),
