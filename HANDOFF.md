@@ -42,21 +42,23 @@ the service (`systemctl --user cat <unit>` shows all three), `REPO` a clone with
    cd TREE.new && bun install --frozen-lockfile --production
    ```
    Copy what is the owner's own from `TREE`: `config.json` and `ask-adapter.mjs`, where they exist.
-3. **Stop and save.** The data folder is saved after the stop, or its databases are caught in the middle of a write.
-   ```sh
-   systemctl --user stop UNIT
-   cp -a --reflink=auto DATA DATA.before
-   mv TREE TREE.before && mv TREE.new TREE
-   ```
-4. **Add the surroundings** with `systemctl --user edit --stdin UNIT`; `%t` is `XDG_RUNTIME_DIR`:
+3. **Add the surroundings** with `systemctl --user edit --stdin UNIT`; `%t` is `XDG_RUNTIME_DIR`. It comes before the stop, because
+   `KillMode` counts for that one already: without it systemd ends Chrome beside pounce, and sign-ins of the last half minute are lost.
    ```ini
    [Service]
+   KillMode=mixed
    Environment=WEB_AGENT_SCREENS_SOCKET=%t/pounce/screens.sock
    Environment=XDG_RUNTIME_DIR=%t
    PassEnvironment=DISPLAY WAYLAND_DISPLAY XAUTHORITY HYPRLAND_INSTANCE_SIGNATURE
    ```
    The agents' browser needs no setting: it starts at the first `navigate`, with its profile in `DATA/agents-profile`.
    `WEB_AGENT_CHROME_EXECUTABLE` names another Chrome for both browsers.
+4. **Stop and save.** The data folder is saved after the stop, or its databases are caught in the middle of a write.
+   ```sh
+   systemctl --user stop UNIT
+   cp -a --reflink=auto DATA DATA.before
+   mv TREE TREE.before && mv TREE.new TREE
+   ```
 5. **Start and look.** `systemctl --user start UNIT`; then
    - `curl -s http://127.0.0.1:29741/healthz` answers, and `$XDG_RUNTIME_DIR/pounce/screens.sock` is there with mode `0600`
      (if not, `journalctl --user -u UNIT` has a line `pounce runs without its screens socket` with the folder that is open to others);
@@ -80,7 +82,7 @@ the service (`systemctl --user cat <unit>` shows all three), `REPO` a clone with
    systemctl --user revert UNIT
    systemctl --user start UNIT
    ```
-   `revert` drops every drop-in of the unit; when it had others, remove only the one of step 4 and run `daemon-reload`. What was
+   `revert` drops every drop-in of the unit; when it had others, remove only the one of step 3 and run `daemon-reload`. What was
    signed in to or saved after the switch is in `DATA.failed`. Its log (`DATA.failed/logs`) says what went wrong.
 8. When it has held for some days, `TREE.before` and `DATA.before` can go. They hold sign-ins, so they are nobody else's.
 
@@ -154,7 +156,8 @@ one case looked at, the capture inside a tab with cookies of its own did not sta
   look-only visit drops a file, only the copy is left out, and when the tab closes, Chrome loads on and the file is told at its end.
   With the last window the browser waits for a running download, but not for one resumed after it broke. When pounce stops, or
   ends this Chrome in any other way, a running download is cancelled; finished files stay. The end goes through `context.close()`,
-  because Chrome ended by a signal loses the sign-ins, cookies and history of the last half minute.
+  because Chrome ended by a signal loses the sign-ins, cookies and history of the last half minute; the service needs
+  `KillMode=mixed` for it. On X11 a crash of pounce ends Chrome with it, and they are lost there too; on Wayland it stays.
 - **Several files at once.** After one automatic download in a page, Chrome may hold back the next ones until the owner allows
   them ("download all" buttons, frames, scripts). It sends no event for a held file, so an agent hears only of the first. Each
   click of its own brings its file. Chrome also asks the owner before it keeps an insecure or dangerous file.

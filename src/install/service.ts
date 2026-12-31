@@ -52,6 +52,7 @@ export function serviceUnit(
     `ExecStart=${execLine([...command, "--daemon"])}`,
     "Restart=on-failure",
     "RestartSec=5",
+    "KillMode=mixed",
     "SuccessExitStatus=143",
     "PassEnvironment=DISPLAY WAYLAND_DISPLAY XAUTHORITY",
     ...display,

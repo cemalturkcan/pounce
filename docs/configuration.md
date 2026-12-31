@@ -93,7 +93,8 @@ a saved one, delete it from `env` and restart the daemon.
 
 On a machine with `systemd --user`, `pounce install` writes `pounce.service` with
 `ExecStart=<pounce> --daemon`, enables it and starts it (it starts with `graphical-session.target` when one is
-active, else with `default.target`). It is left out when a `claude-code-pair-web-agent.service` from an older install
+active, else with `default.target`). With `KillMode=mixed` a stop reaches pounce alone, which closes its browsers so that
+Chrome keeps fresh sign-ins. It is left out when a `claude-code-pair-web-agent.service` from an older install
 is set up for the same port and data dir. When that unit serves the same port with another data dir, install stops
 before it writes anything; pick another `WEB_AGENT_DAEMON_PORT` or remove the old unit.
 

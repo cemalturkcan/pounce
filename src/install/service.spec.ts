@@ -41,6 +41,10 @@ describe("a unit for a session without graphical-session.target", () => {
   });
 });
 
+test("a stop goes to pounce alone, which ends its browsers itself", () => {
+  expect(lines(serviceUnit(["/opt/pounce"], {}, true))).toContain("KillMode=mixed");
+});
+
 test("a unit installed without a display sets none", () => {
   expect(
     lines(serviceUnit(["/opt/pounce"], {}, false)).some((line) =>
