@@ -295,17 +295,20 @@ comes once, and the question is forgotten with it. `expect` for a secret tab is 
   expectation ends with its tab, without a word.
 - **Filled:** When a connected program names in `shows` both the session that calls the tool `handoff` and that of the tab, the
   tool brings no window forward, notifies nobody and does not wait. It answers at once with the tab, what is needed and when
-  it is done, and the agent asks its owner with that. For every other session it brings the tab forward, notifies and waits.
+  it is done, and the agent asks its owner with that. For every other session it brings a tab of the owner's browser forward,
+  notifies and waits. The agents' browser has no window on the desktop, so for its tabs the tool notifies nobody there: it
+  fails at once, and says to open the address with `browser: "owner"` and hand that tab over, or, for a step that is done
+  elsewhere, such as an approval on a phone, to ask in the conversation.
 - **Filled:** `shows` may name no session, or one that pounce does not know. It counts for its own connection. Turp says it after
   each `tabs`, and before the first call of a new session.
 - **Filled:** When the last connection that shows the session of a `handoff` ends before the step is done and before its
-  `timeout_ms` is over, pounce asks the owner itself: it brings the tab forward, notifies, and waits `timeout_ms` anew. The
-  agent hears how it went with its next action on the tab. A tab that was marked secret, has closed or got a newer `handoff` since is
+  `timeout_ms` is over, pounce asks the owner itself: it brings a tab of the owner's browser forward, notifies, and waits
+  `timeout_ms` anew. The agent hears how it went with its next action on the tab; for a tab of the agents' browser it hears
+  there that nobody was asked, and the way above. A tab that was marked secret, has closed or got a newer `handoff` since is
   left alone. The end of pounce itself asks nobody.
 - **Filled:** Forward means for a tab in the owner's browser that the agents' window there comes onto the desktop with the tab in
   front, and goes back when no `handoff` needs it any more. When the time ran out it stays until the tab closes or a later
-  `handoff` of it is done, because the owner may still be at it. The agents' browser has no window on the desktop, so in its
-  tabs only a step that is done elsewhere, such as an approval on a phone, can be done.
+  `handoff` of it is done, because the owner may still be at it.
 
 ### What stays covered
 

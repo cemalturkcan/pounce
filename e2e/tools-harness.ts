@@ -70,6 +70,20 @@ export function openedTab(text: string) {
   return id ?? "";
 }
 
+const PUBLIC_SITE = "https://192.0.2.10";
+
+export async function openOwnerTab({ deps }: McpHarness, source: string, owner = "stdio") {
+  const context = await deps.manager.ensureContext("owner");
+  await context.route(`${PUBLIC_SITE}/**`, async (route) => {
+    const { pathname } = new URL(route.request().url());
+    const page = await fetch(new URL(pathname, source));
+    await route.fulfill({ contentType: "text/html", body: await page.text() });
+  });
+  const tab = await deps.manager.openTab(owner, "owner");
+  await tab.page.goto(PUBLIC_SITE + new URL(source).pathname);
+  return tab;
+}
+
 export async function failedCall(harness: Pick<McpHarness, "call">, name: string, args: ToolArgs) {
   const result = await harness.call(name, args);
   expect(result.isError, `${name} should have failed: ${result.text}`).toBe(true);

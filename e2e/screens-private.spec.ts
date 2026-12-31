@@ -6,6 +6,7 @@ import type { ServerMessage } from "../src/screens/messages.ts";
 import { inSequence, repeatUntil } from "../src/shared/async.ts";
 import { useMcpHarness } from "../tests/mcpHarness.ts";
 import { connectPeer, type Peer, serveScreens, takeTab } from "./screens-peer.ts";
+import { openOwnerTab } from "./tools-harness.ts";
 
 const notes: string[] = [];
 const harness = useMcpHarness({
@@ -807,6 +808,12 @@ async function agentTab(owner = "stdio") {
   return target;
 }
 
+async function ownerTab(owner = "stdio") {
+  const target = await openOwnerTab(harness, `${site.url.href}account`, owner);
+  notes.length = 0;
+  return target;
+}
+
 const approves = (page: Page) =>
   page.evaluate(() => {
     document.body.append(Object.assign(document.createElement("p"), { textContent: "Approved" }));
@@ -850,21 +857,21 @@ test.each([
   ["no session", []],
   ["other sessions", ["another"]],
 ])("handoff notifies and waits while the program shows %s", async (_what, sessions) => {
-  const tab = await agentTab();
+  const tab = await ownerTab();
   const { ends } = await program(...sessions);
   await handedOver(tab);
   ends();
 });
 
 test("handoff notifies and waits for a tab of a session the program does not show", async () => {
-  const tab = await agentTab("another");
+  const tab = await ownerTab("another");
   const { ends } = await program("stdio");
   await handedOver(tab);
   ends();
 });
 
 test("a new list of sessions takes the place of the one before", async () => {
-  const tab = await agentTab();
+  const tab = await ownerTab();
   const { shows, ends } = await program("stdio");
   await shows([]);
   await handedOver(tab);
@@ -872,7 +879,7 @@ test("a new list of sessions takes the place of the one before", async () => {
 });
 
 test("a program that goes while a handoff is open leaves the owner notified and the agent told", async () => {
-  const tab = await agentTab();
+  const tab = await ownerTab();
   const { ends } = await program("stdio");
   await harness.ok("handoff", { tab: tab.id, ...NEED });
   ends();
@@ -884,7 +891,7 @@ test("a program that goes while a handoff is open leaves the owner notified and 
 });
 
 test("the agent is told when the time after the program went runs out", async () => {
-  const tab = await agentTab();
+  const tab = await ownerTab();
   const { ends } = await program("stdio");
   await harness.ok("handoff", { tab: tab.id, ...NEED, timeout_ms: 5000 });
   ends();
@@ -897,10 +904,10 @@ test("the agent is told when the time after the program went runs out", async ()
 
 test("only what is still open is asked for once the program has gone", async () => {
   const [done, secret, again, left] = [
-    await agentTab(),
-    await agentTab(),
-    await agentTab(),
-    await agentTab(),
+    await ownerTab(),
+    await ownerTab(),
+    await ownerTab(),
+    await ownerTab(),
   ];
   const { ends } = await program("stdio");
   await inSequence([done, secret, again, again, left], ({ id }) =>
@@ -917,7 +924,7 @@ test("only what is still open is asked for once the program has gone", async () 
 });
 
 test("a handoff stays with the last program that shows its session", async () => {
-  const tab = await agentTab();
+  const tab = await ownerTab();
   const [first, second] = [await program("stdio"), await program("stdio")];
   await harness.ok("handoff", { tab: tab.id, ...NEED });
   first.ends();
@@ -926,4 +933,32 @@ test("a handoff stays with the last program that shows its session", async () =>
   second.ends();
   await noted(tab);
   await approves(tab.page);
+});
+
+const UNSEEN = /cannot see tab t\d+.*browser: "owner"/s;
+
+test.each([
+  ["no program", undefined],
+  ["a program that shows other sessions", "another"],
+])(
+  "handoff in the agents' browser with %s answers at once with the way to the owner",
+  async (_what, session) => {
+    const tab = await agentTab();
+    const { ends } = await program(...(session ? [session] : []));
+    const answer = await harness.call("handoff", { tab: tab.id, ...NEED });
+    expect(answer).toMatchObject({ isError: true, text: expect.stringMatching(UNSEEN) });
+    expect(answer.text).toContain(NEED.message);
+    expect(notes).toEqual([]);
+    ends();
+  },
+);
+
+test("a program that goes while a handoff of the agents' browser is open leaves the agent the way", async () => {
+  const tab = await agentTab();
+  const { ends } = await program("stdio");
+  await harness.ok("handoff", { tab: tab.id, ...NEED });
+  ends();
+  await eventually(() => tab.events.length > 0);
+  expect(await events(tab)).toMatch(UNSEEN);
+  expect(notes).toEqual([]);
 });

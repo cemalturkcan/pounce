@@ -5,7 +5,7 @@ import type { Locator } from "playwright-core";
 import { z } from "zod";
 import { inSequence, repeatUntil, sleep } from "../src/shared/async.ts";
 import type { ToolArgs } from "../tests/mcpHarness.ts";
-import { TEST_SECRET, useToolsHarness } from "./tools-harness.ts";
+import { openOwnerTab, TEST_SECRET, useToolsHarness } from "./tools-harness.ts";
 
 const { mcp, call, ok, fixture, askPrompts, notifications, openedTab, refOf } =
   useToolsHarness("tools-flow");
@@ -579,17 +579,18 @@ describe("browser flow", () => {
   });
 
   test("handoff waits for the condition and times out with guidance", async () => {
-    await ok("click", { tab, target: "#later" });
+    const { id: asked } = await openOwnerTab(mcp, fixture().url);
+    await ok("click", { tab: asked, target: "#later" });
     expect(
       await ok("handoff", {
-        tab,
+        tab: asked,
         message: "Complete the check",
         until_text: "Verified by human",
         timeout_ms: 8000,
       }),
     ).toMatch(/completed the step/);
     const late = await call("handoff", {
-      tab,
+      tab: asked,
       message: "Never happens",
       until_text: "nothing like this",
       timeout_ms: 5000,
@@ -597,8 +598,8 @@ describe("browser flow", () => {
     expect(late.isError).toBe(true);
     expect(late.text).toMatch(/has not completed the step/);
     expect(notifications).toStrictEqual([
-      ["The browser agent needs you", `Complete the check (tab ${tab})`],
-      ["The browser agent needs you", `Never happens (tab ${tab})`],
+      ["The browser agent needs you", `Complete the check (tab ${asked})`],
+      ["The browser agent needs you", `Never happens (tab ${asked})`],
     ]);
   });
 

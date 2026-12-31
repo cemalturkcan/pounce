@@ -89,18 +89,23 @@ function visibleText(page: Page, text: string) {
 
 type Need = { tab: Tab; message: string; condition: HandoffCondition; timeout: number };
 
+const outOfSight = ({ tab, message }: Need) =>
+  new ToolError(
+    `Nobody was asked: ${message} The user cannot see tab ${tab.id}, because the agents' browser has no window on their desktop.`,
+    'For a step in the page, open its address with navigate and browser: "owner" (public addresses only) and hand off that tab. For a step done elsewhere, such as an approval on a phone or a code that you type, ask the user in the conversation.',
+  );
+
 async function askOnDesktop(deps: ToolDeps, need: Need, signal: AbortSignal) {
   const { tab, message, condition, timeout } = need;
   const { page } = tab;
-  const owners = tab.browser === "owner";
-  await (owners ? lendWindow(page) : page.bringToFront()).catch(() => undefined);
+  await lendWindow(page).catch(() => undefined);
   const notified = deps.notify("The browser agent needs you", `${message} (tab ${tab.id})`);
   const notifyResult = await withDeadline(notified, 2000);
   const notifyNote =
     notifyResult !== undefined && notifyResult !== TIMED_OUT
       ? `\nThe desktop notification could not be shown (${notifyResult}); tell the user in the conversation as well.`
       : "";
-  const giveBack = () => (owners ? takeBackWindow(page).catch(() => undefined) : undefined);
+  const giveBack = () => takeBackWindow(page).catch(() => undefined);
   try {
     await untilAborted(conditionMet(page, condition, timeout, signal), signal, cancelled);
   } catch (error) {
@@ -137,6 +142,10 @@ async function askWithoutProgram(deps: ToolDeps, screens: ScreenTabs, need: Need
   watching.abort();
   if (!lost && tab.handoff === handoff) tab.handoff = undefined;
   if (!lost || hiddenTab(tab) || !screens.hasSession(tab.owner)) return;
+  if (tab.browser === "agents") {
+    pushEvent(tab, describeError(outOfSight(need)));
+    return;
+  }
   const said = await askOnDesktop(deps, need, handoff.signal).catch((cause: unknown) =>
     describeError(cause),
   );
@@ -276,8 +285,9 @@ export function registerWaitTools(server: McpServer, deps: ToolDeps) {
     name: "handoff",
     title: "Hand a step to the user",
     description: [
-      "Hand a step that only the user can do to them, and wait until it is done: a CAPTCHA or bot check you could not get past yourself, a code sent to their phone or email, a passkey or security-key prompt, or a bank's approval screen. Brings the tab to the front, shows a desktop notification with your message (the result says if it could not be shown), and returns when the condition holds: until_text becomes visible, until_gone disappears, the URL matches until_url, or, with none of them, the tab navigates; default wait 5 minutes. A Challenge: line in a navigate or action result means a bot check is showing: try it first (click its checkbox or follow its prompt with human: true, then wait_for it to go) and hand it over when it does not clear. An event saying the page requested a passkey means such a step is showing; a Blocked: line does not, since the site refused the visit and handing it over does not help.",
-      "When a program shows your tabs to the user over the screens socket, handoff neither brings the tab to the front nor notifies nor waits: it returns at once with what is needed and when it is done, for the question you ask the user there. Should that program end before it is done, the tab, the notification and the wait come after all, and an event in the result of your next action on the tab says how it went.",
+      "Hand a step that only the user can do in a tab of the owner's browser to them, and wait until it is done: a CAPTCHA or bot check you could not get past yourself, a passkey or security-key prompt, a code sent to their phone or email, or a bank's approval screen. Brings the tab to the front, shows a desktop notification with your message (the result says if it could not be shown), and returns when the condition holds: until_text becomes visible, until_gone disappears, the URL matches until_url, or, with none of them, the tab navigates; default wait 5 minutes. A Challenge: line in a navigate or action result means a bot check is showing: try it first (click its checkbox or follow its prompt with human: true, then wait_for it to go) and hand it over when it does not clear. An event saying the page requested a passkey means such a step is showing; a Blocked: line does not, since the site refused the visit and handing it over does not help.",
+      'The user cannot see the tabs of the agents\' browser. There handoff asks nobody and answers at once with an error: for a step in the page, open its address with navigate and browser: "owner" and hand off that tab; for a step done elsewhere, such as an approval on a phone or a code that you type, ask the user in the conversation.',
+      "When a program shows your tabs to the user over the screens socket, handoff neither brings the tab to the front nor notifies nor waits: it returns at once with what is needed and when it is done, for the question you ask the user there; this holds for tabs of both browsers. Should that program end before it is done, a tab of the owner's browser is brought forward with the notification and the wait after all, and an event in the result of your next action on the tab says how it went.",
       "Everything else the user asked for, including signing in with stored credentials, signing up, placing an order and paying, is done with the other tools without a handoff. If the time runs out the user has not finished; ask them in the conversation rather than calling it again.",
     ].join("\n"),
     input: {
@@ -332,6 +342,7 @@ export function registerWaitTools(server: McpServer, deps: ToolDeps) {
           "Nobody was notified and no window was opened, because a program shows this tab to the owner. Ask them there with a question that names this tab and this need, and go on with other work until you are told that it has happened.",
         ].join("\n");
       }
+      if (tab.browser === "agents") throw outOfSight(need);
       return askOnDesktop(deps, need, signal);
     },
   });

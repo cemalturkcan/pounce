@@ -4,7 +4,7 @@ import path from "node:path";
 import { sleep } from "../src/shared/async.ts";
 import type { ToolArgs } from "../tests/mcpHarness.ts";
 import { type FillFixture, startFillFixture } from "./fixture-fill.ts";
-import { TEST_SECRET, useToolsHarness } from "./tools-harness.ts";
+import { openOwnerTab, TEST_SECRET, useToolsHarness } from "./tools-harness.ts";
 
 const { mcp, ok, failure } = useToolsHarness("tools-fill");
 let site: FillFixture;
@@ -23,6 +23,15 @@ async function onPage<T>(route: string, work: (tab: string) => Promise<T>) {
   });
   try {
     await ok("navigate", { tab, url: `${site.url}${route}` });
+    return await work(tab);
+  } finally {
+    await mcp.deps.manager.closeTab(tab);
+  }
+}
+
+async function onOwnerPage<T>(route: string, work: (tab: string) => Promise<T>) {
+  const { id: tab } = await openOwnerTab(mcp, `${site.url}${route}`);
+  try {
     return await work(tab);
   } finally {
     await mcp.deps.manager.closeTab(tab);
@@ -590,7 +599,7 @@ describe("waits", () => {
   });
 
   test("handoff until_text finds a visible match when a hidden copy comes first", async () => {
-    await onPage("/wait", async (tab) => {
+    await onOwnerPage("/wait", async (tab) => {
       await ok("click", { tab, target: "#later" });
       expect(
         await ok("handoff", {
@@ -617,7 +626,7 @@ describe("waits", () => {
   });
 
   test("handoff until_gone waits for the text of a field of several lines to go", async () => {
-    await onPage("/wait", async (tab) => {
+    await onOwnerPage("/wait", async (tab) => {
       await ok("evaluate", {
         tab,
         expression:
@@ -630,7 +639,7 @@ describe("waits", () => {
   });
 
   test("a handoff the client calls off looks at the page no more", async () => {
-    await onPage("/wait", async (tab) => {
+    await onOwnerPage("/wait", async (tab) => {
       const { page } = mcp.deps.manager.getTab(tab);
       await page.evaluate(() => {
         document.body.insertAdjacentHTML("beforeend", "<p><b>Sample</b> row</p>".repeat(25_000));
@@ -655,7 +664,7 @@ describe("waits", () => {
   });
 
   test("handoff until_gone waits for the visible copy to go", async () => {
-    await onPage("/wait", async (tab) => {
+    await onOwnerPage("/wait", async (tab) => {
       await ok("evaluate", {
         tab,
         expression: "setTimeout(() => document.getElementById('prompt').remove(), 800), 1",
@@ -671,7 +680,7 @@ describe("waits", () => {
   });
 
   test("handoff until_url accepts a glob as wait_for does", async () => {
-    await onPage("/wait", async (tab) => {
+    await onOwnerPage("/wait", async (tab) => {
       await ok("evaluate", {
         tab,
         expression: "setTimeout(() => history.pushState(null, '', '/wait?done=1'), 300), 1",
