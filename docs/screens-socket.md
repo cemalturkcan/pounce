@@ -467,6 +467,12 @@ was not sent yet is not closed when the owner says stop. Without a running brows
 
 - **Filled:** Personal tabs use the browser's native order, not the order of discovery. Pounce calls Chrome's tab and
   window controls from a hidden, non-interactive Chrome resource, without an extension in the owner's browser.
+  A tab in an app window is a personal tab too, but only a normal window is a destination. Incognito and guest windows, those of
+  another profile, the developer tools and a picture in picture are not listed. In pages of another profile, incognito and guest
+  windows included, pounce does not watch for what the owner typed.
+  `lookedAt` is the time of the list for the tab in front of the owner; for others it is when they last came to the front, or
+  a later list that found them in front of the owner. Pounce registers no listener with Chrome's tab and window controls, because
+  such a listener ends the whole browser when an incognito window opens.
   The agents' own window is never a destination. A new personal tab goes in the last used personal window or,
   if there is none, in a new one. On Hyprland only an explicit personal open or front brings the named window
   out of the silent workspace; the agents’ window comes out for a `handoff` only. The private ids last for the life of the native tabs and are not recycled.

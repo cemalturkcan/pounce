@@ -161,6 +161,8 @@ export async function nextFrame(session: CDPSession) {
   });
 }
 
+export type OwnerWindow = { keeper: Page; windowId: number; contextId?: string };
+
 export async function ownerWindow(context: BrowserContext, session: CDPSession) {
   const marker = "about:blank#" + crypto.randomUUID();
   const opened = context.waitForEvent("page", (page) => page.url() === marker);
@@ -176,7 +178,8 @@ export async function ownerWindow(context: BrowserContext, session: CDPSession) 
   ]);
   const { windowId } = await session.send("Browser.getWindowForTarget", { targetId });
   await session.send("Browser.setWindowBounds", { windowId, bounds: { windowState: "minimized" } });
-  return { keeper, windowId };
+  const { targetInfo } = await session.send("Target.getTargetInfo", { targetId });
+  return { keeper, windowId, contextId: targetInfo.browserContextId };
 }
 
 const X_INTERN_ATOM = 16;

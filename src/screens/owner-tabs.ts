@@ -2,6 +2,7 @@ import type { BrowserContext, CDPSession, Page, Request, Download, Frame } from 
 import { z } from "zod";
 import { downloadFolder, saveDownload } from "../browser/downloads.ts";
 import { ACTION_TIMEOUT_MS, type BrowserManager } from "../browser/manager.ts";
+import type { OwnerWindow } from "../browser/foreground.ts";
 import { ownerDisplays } from "../browser/launch.ts";
 import { runCommand } from "../cli/process.ts";
 import { currentPage } from "./native-tabs.ts";
@@ -30,7 +31,6 @@ const chromeWindows = z.array(
     id: z.int(),
     focused: z.boolean(),
     type: z.string(),
-    seen: z.number().optional(),
     tabs: z.array(chromeTab),
   }),
 );
@@ -39,6 +39,7 @@ type Listed = Extract<Answer["message"], { to: "owner_list" }>["tabs"][number];
 type Stayed = Extract<Answer["message"], { to: "owner_close" }>["stayed"];
 type Personal = { tab: Listed; native: Native; page?: Page };
 const contexts = new WeakMap<BrowserContext, PersonalBrowser>();
+const OVERLAY_CHECK_MS = 1000;
 const commandReply = z.object({
   id: z.int(),
   result: z
@@ -96,18 +97,6 @@ async function controls(context: BrowserContext) {
       pending.delete(id);
     }
   }
-  await evaluate(`(async()=>{
-    const seen=new Map();
-    let focused=(await chrome.windows.getAll()).find(w=>w.focused)?.id;
-    chrome.windows.onFocusChanged.addListener(id=>{
-      if(focused!==undefined)seen.set(focused,Date.now());
-      focused=id;
-    });
-    chrome.windows.onRemoved.addListener(id=>seen.delete(id));
-    globalThis.personalWindows=async()=> (await chrome.windows.getAll({populate:true})).map(win=>({
-      ...win, seen:win.focused?Date.now():seen.get(win.id)
-    }));
-  })()`);
   return { session, evaluate };
 }
 
@@ -131,9 +120,9 @@ function started(page: Page, item: Request | Download) {
 export function watchPersonalTabs(
   context: BrowserContext,
   manager: BrowserManager,
-  account: { windowId: number; keeper: Page },
+  account: OwnerWindow,
 ) {
-  const personal = new PersonalBrowser(context, account.windowId, account.keeper);
+  const personal = new PersonalBrowser(context, account);
   contexts.set(context, personal);
   const uploads = new WeakMap<Request, () => void>();
   context.on("request", (request) => {
@@ -149,15 +138,18 @@ export function watchPersonalTabs(
   context.on("requestfailed", finish);
   const watch = (page: Page) => {
     if (manager.tabOf(page)) return;
-    void pageSession(page)
-      .then(observeEdits)
+    const target = personal.targetOf(page);
+    const watching = target
+      .then(async (own) => own && observeEdits(await pageSession(page)))
       .catch(() => undefined);
+    personal.watching.set(page, watching);
     const watched = new WeakSet<Frame>();
     page.on("framenavigated", (frame) => {
       if (frame === page.mainFrame() || watched.has(frame)) return;
-      void context
-        .newCDPSession(frame)
-        .then(async (session) => {
+      void target
+        .then(async (own) => {
+          if (!own) return;
+          const session = await context.newCDPSession(frame);
           watched.add(frame);
           session.once("close", () => watched.delete(frame));
           await observeEdits(session);
@@ -220,20 +212,56 @@ class PersonalBrowser {
   private readonly context: BrowserContext;
   private readonly keeper: Page;
   private readonly accountWindow: number;
+  private readonly contextId?: string;
+  private readonly foreign = new WeakSet<Page>();
+  private readonly focusedAt = new Map<number, number>();
   readonly last = new Map<string, Listed>();
   readonly saving = new Set<Promise<unknown>>();
+  readonly watching = new WeakMap<Page, Promise<unknown>>();
   control?: ReturnType<typeof controls>;
-  constructor(context: BrowserContext, accountWindow: number, keeper: Page) {
+  constructor(context: BrowserContext, { windowId, keeper, contextId }: OwnerWindow) {
     this.context = context;
-    this.accountWindow = accountWindow;
+    this.accountWindow = windowId;
     this.keeper = keeper;
+    this.contextId = contextId;
   }
   private start() {
     return (this.control ??= controls(this.context));
   }
   private async windows() {
     const { evaluate } = await this.start();
-    return chromeWindows.parse(await evaluate("personalWindows()"));
+    const open = chromeWindows.parse(await evaluate("chrome.windows.getAll({populate:true})"));
+    const focused = open.find((win) => win.focused);
+    if (focused) this.focusedAt.set(focused.id, Date.now());
+    const overlays = await this.picturesInPicture();
+    return open.filter((win) => !overlays.has(win.id));
+  }
+  async targetOf(page: Page) {
+    if (this.foreign.has(page)) return;
+    const session = await pageSession(page);
+    const { targetInfo } = await session.send("Target.getTargetInfo");
+    if (targetInfo.browserContextId === this.contextId) return targetInfo.targetId;
+    this.foreign.add(page);
+    await session.detach();
+  }
+  private async picturesInPicture() {
+    const blank = this.context.pages().filter((page) => page.url() === "about:blank");
+    const windows = await Promise.all(
+      blank.map(async (page) => {
+        try {
+          if (!(await this.targetOf(page))) return;
+          const above = await withDeadline(
+            page.evaluate(() => matchMedia("(display-mode: picture-in-picture)").matches),
+            OVERLAY_CHECK_MS,
+          );
+          if (above !== true) return;
+          return (await (await pageSession(page)).send("Browser.getWindowForTarget")).windowId;
+        } catch {
+          return;
+        }
+      }),
+    );
+    return new Set(windows);
   }
   private readonly windowsById = new Map<number, string>();
   private readonly lent = new Map<number, Set<Page>>();
@@ -339,6 +367,11 @@ class PersonalBrowser {
       throw new ScreenError("failed", "Could not bring the personal window forward.");
   }
   async newTab() {
+    const page = await this.openTab();
+    await this.watching.get(page);
+    return page;
+  }
+  private async openTab() {
     if (!this.context.pages().length) {
       const browser = this.context.browser();
       if (!browser) throw ended();
@@ -381,7 +414,10 @@ class PersonalBrowser {
     return page;
   }
   async move(personal: Personal, windowId: number, place: number) {
-    if (windowId === this.accountWindow || !(await this.windows()).some((w) => w.id === windowId))
+    if (
+      windowId === this.accountWindow ||
+      !(await this.windows()).some((w) => w.id === windowId && w.type === "normal")
+    )
       throw new ScreenError("refused", "The destination must be a personal window.");
     const { evaluate } = await this.start();
     const moved = chromeTab.parse(
@@ -403,20 +439,17 @@ class PersonalBrowser {
     const { session } = await this.start();
     const windows = await this.windows();
     const { targetInfos } = await session.send("Target.getTargets", { filter: [{ type: "tab" }] });
+    const own = targetInfos.filter((info) => info.browserContextId === this.contextId);
     const pages = new Map(
       await Promise.all(
-        this.context.pages().map(async (page) => {
-          const id = await pageSession(page)
-            .then((cdp) => cdp.send("Target.getTargetInfo"))
-            .then((r) => r.targetInfo.targetId)
-            .catch(() => undefined);
-          return [id, page] as const;
-        }),
+        this.context
+          .pages()
+          .map(async (page) => [await this.targetOf(page).catch(() => undefined), page] as const),
       ),
     );
     const verified = await this.windows();
     const matches = await Promise.all(
-      targetInfos.map(async (info) => {
+      own.map(async (info) => {
         const position = z.int().nonnegative().safeParse(info.embedderData?.tabStripIndex);
         if (!position.success) return;
         const index = position.data;
@@ -441,7 +474,7 @@ class PersonalBrowser {
         )
           return;
         const lookedAt = Math.max(
-          native.active ? (win.seen ?? 0) : 0,
+          native.active ? (this.focusedAt.get(win.id) ?? 0) : 0,
           Math.round(native.lastAccessed ?? 0),
         );
         const tab = {
