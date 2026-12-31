@@ -42,10 +42,6 @@ class Download {
       ({ message }: Error) => message,
     );
   }
-
-  cancel() {
-    return this.load.arriving.cancel();
-  }
 }
 
 type Emitter = { emit(event: "download", download: Download): boolean };

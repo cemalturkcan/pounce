@@ -111,7 +111,7 @@ const NAMED = new Map([
       ),
     ),
   ],
-  ["Download", new Set(words("cancel failure page path saveAs suggestedFilename url"))],
+  ["Download", new Set(words("failure page path saveAs suggestedFilename url"))],
   ["FileChooser", new Set(words("element isMultiple page setFiles"))],
   ["Dialog", new Set(words("accept defaultValue dismiss message page type"))],
   ["ConsoleMessage", new Set(words("args location page text timestamp type worker"))],

@@ -324,11 +324,13 @@ export class BrowserManager {
       life.families = families;
       const caught = life.name === "agents" ? new CaughtFiles(life.config) : undefined;
       life.caught = caught;
-      life.arrivals = new Arrivals(session, async (arriving, { frameId, url }) => {
+      life.arrivals = new Arrivals(session, !caught, async (arriving, { frameId, url }) => {
         const { agent, foreign, pages } = await families.origin(frameId, url);
         if (foreign) return;
-        if (agent) await this.receiveFor(agent, arriving, life, url);
-        else if (caught) await caught.save(agentFolder(life.config), arriving);
+        if (agent) {
+          await this.receiveFor(agent, arriving, life, url);
+          if (!caught) await arriving.file.catch(() => undefined);
+        } else if (caught) await caught.save(agentFolder(life.config), arriving);
         else await followPersonal(context, arriving, pages);
       });
       if (caught) caught.follow((whole) => life.arrivals?.resumed(whole));
@@ -388,7 +390,8 @@ export class BrowserManager {
 
   private async endWithoutWindows(context: BrowserContext, life: BrowserLife) {
     if (!life.ending && (await this.hasNoWindows(context, life)))
-      life.ending ??= this.leave(context, life)
+      life.ending ??= context
+        .close()
         .catch(() => undefined)
         .finally(() => {
           life.ending = undefined;
@@ -1219,18 +1222,6 @@ export class BrowserManager {
     );
   }
 
-  private async leave(context: BrowserContext, { name }: BrowserLife) {
-    const browser = context.browser();
-    if (name === "agents" || !browser) return context.close();
-    const closed = new Promise((resolve) => void context.once("close", resolve));
-    const session = await this.browserCDPSession(browser);
-    const { processInfo } = await session.send("SystemInfo.getProcessInfo");
-    const chrome = processInfo.find(({ type }) => type === "browser");
-    if (!chrome) throw new Error("Chrome did not name its process.");
-    process.kill(chrome.id, "SIGTERM");
-    await closed;
-  }
-
   async shutdown() {
     this.shuttingDown = true;
     this.history.flush();
@@ -1239,7 +1230,7 @@ export class BrowserManager {
         if (!life.starting) return;
         await withDeadline(
           life.starting
-            .then((context) => this.leave(context, life))
+            .then((context) => context.close())
             .then(() => life.arrivals?.end())
             .catch(() => undefined),
           SHUTDOWN_TIMEOUT_MS,

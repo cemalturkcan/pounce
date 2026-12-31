@@ -12,13 +12,14 @@ import {
   startMcpHarness,
 } from "../tests/mcpHarness.ts";
 import { ownDesktop, windowNames } from "./desktop.ts";
+import { connectPeer, serveScreens, type Peer } from "./screens-peer.ts";
 import { openedTab } from "./tools-harness.ts";
 
 const PACKAGE_DIR = path.dirname(import.meta.dir);
 const PUBLIC = "192.0.2.10";
 const WHOLE = Buffer.alloc(4_000_000, "x");
 const LONG = `${"ş".repeat(126)}.pdf`;
-const net = { up: true, slow: false };
+const net = { up: true };
 let rest = Promise.withResolvers<void>();
 
 const attached = (name: string) => ({
@@ -37,7 +38,6 @@ function sendWithRanges(request: http.IncomingMessage, response: http.ServerResp
     "accept-ranges": "bytes",
     "content-length": WHOLE.length - from,
   });
-  if (from && net.slow) return void response.write(WHOLE.subarray(from, from + 500_000));
   if (from) return void response.end(WHOLE.subarray(from));
   response.write(WHOLE.subarray(0, 1_500_000));
   void rest.promise.then(() => {
@@ -77,7 +77,7 @@ type Setup = Pick<HarnessSetup, "env" | "prepare">;
 
 async function withPounce(use: (harness: McpHarness) => Promise<void>, setup: Setup = {}) {
   rest = Promise.withResolvers();
-  Object.assign(net, { up: true, slow: false });
+  net.up = true;
   const harness = await startMcpHarness({
     name: "owner-downloads",
     ...setup,
@@ -246,40 +246,6 @@ test("a file on its way when Chrome is killed goes on at the next start", () =>
     await goesOnAfter(harness);
   }));
 
-test("a file on its way when pounce is stopped goes on at its next start", () =>
-  withPounce(async (harness) => {
-    const page = await personalPage(harness);
-    await page.click("#file");
-    await arrives(harness, "real.bin:4");
-    await page.click("#drop");
-    await loads(harness);
-    await Bun.sleep(1500);
-    await harness.deps.manager.shutdown();
-    await goesOnAfter(harness);
-  }));
-
-test("a resumed file on its way when the owner closes the last window goes on at the next start", () =>
-  withPounce(async (harness) => {
-    const page = await personalPage(harness);
-    await page.click("#file");
-    await arrives(harness, "real.bin:4");
-    await page.click("#drop");
-    const list = await personalPage(harness, "chrome://downloads/");
-    await listShows(list, "drop.bin");
-    net.up = false;
-    rest.resolve();
-    await listShows(list, "Failed");
-    Object.assign(net, { up: true, slow: true });
-    await resume(list);
-    await Bun.sleep(1500);
-    const context = ownerContext(harness);
-    const gone = context.waitForEvent("close");
-    await inSequence(context.pages(), (open) => open.close());
-    await gone;
-    net.slow = false;
-    await goesOnAfter(harness);
-  }));
-
 test("a finished file stays, in the folder and in Chrome's list, when pounce is killed", () =>
   withPounce(async (harness) => {
     const pounce = Bun.spawn(
@@ -317,6 +283,12 @@ test("a finished file stays, in the folder and in Chrome's list, when pounce is 
     const list = await personalPage(harness, "chrome://downloads/");
     expect(await listShows(list, "real.bin")).not.toContain("Deleted");
   }));
+
+async function toldOf(peer: Peer, state: "running" | "complete" | "cancelled") {
+  const message = await peer.next((heard) => heard.kind === "download" && heard.state === state);
+  if (message.kind !== "download") throw new Error(JSON.stringify(message));
+  return message;
+}
 
 const savedIn = (text: string) => /download saved to (.+)$/m.exec(text)?.[1];
 
@@ -389,6 +361,102 @@ test("a name longer than the file system takes is shortened for an agent", () =>
     const file = await told(harness, tab, "#long");
     expect(path.basename(file ?? "")).toBe(`${"ş".repeat(125)}.pdf`);
     expect(await readFile(file ?? "", "utf8")).toBe("text");
+  }));
+
+async function loading(
+  use: (loaded: { harness: McpHarness; peer: Peer; tab: string }) => Promise<void>,
+) {
+  await withPounce(async (harness) => {
+    const stop = await serveScreens(harness);
+    const peer = await connectPeer(harness);
+    try {
+      const url = `http://${PUBLIC}/`;
+      const tab = openedTab(await harness.ok("navigate", { browser: "owner", url }));
+      await harness.deps.manager.getTab(tab).page.click("#drop");
+      await loads(harness);
+      await use({ harness, peer, tab });
+    } finally {
+      peer.socket.destroy();
+      stop?.();
+    }
+  });
+}
+
+const finishes = async (harness: McpHarness) => {
+  await Bun.sleep(500);
+  rest.resolve();
+  return arrives(harness, `drop.bin:${WHOLE.length}`);
+};
+
+test.each([
+  ["by hand", ({ deps }: McpHarness, tab: string) => deps.manager.getTab(tab).page.close()],
+  ["by its session", (harness: McpHarness) => harness.ok("close_session_tabs")],
+])(
+  "a file an agent loads in the owner's browser comes whole after its tab is closed %s",
+  (_who, close) =>
+    loading(async ({ harness, peer, tab }) => {
+      await close(harness, tab);
+      expect(await finishes(harness)).toBe(true);
+      expect(await toldOf(peer, "complete")).toMatchObject({
+        path: path.join(folderOf(harness), "agent", "drop.bin"),
+      });
+    }),
+);
+
+test.each(["cancel_download", "collect_download"] as const)(
+  "%s leaves a file on its way in the owner's browser to Chrome and makes no copy",
+  (kind) =>
+    loading(async ({ harness, peer }) => {
+      const { download } = await toldOf(peer, "running");
+      peer.send({ kind, id: 1, download });
+      expect(await peer.done(1)).toMatchObject({ kind: "done", to: kind });
+      expect(await finishes(harness)).toBe(true);
+      await Bun.sleep(500);
+      expect(await filesIn(path.join(folderOf(harness), "agent"))).toEqual([]);
+    }),
+);
+
+test("a cancelled download in the owner's browser is told as cancelled", () =>
+  loading(async ({ peer }) => {
+    const { download } = await toldOf(peer, "running");
+    peer.send({ kind: "cancel_download", id: 1, download });
+    expect(await toldOf(peer, "cancelled")).toMatchObject({ path: null });
+  }));
+
+test("the owner's browser waits with its last window for a file whose download Turp cancelled", () =>
+  loading(async ({ harness, peer }) => {
+    const { download } = await toldOf(peer, "running");
+    peer.send({ kind: "cancel_download", id: 1, download });
+    await peer.done(1);
+    const context = ownerContext(harness);
+    const gone = context.waitForEvent("close", { timeout: 20_000 });
+    await inSequence(context.pages(), (open) => open.close());
+    expect(await finishes(harness)).toBe(true);
+    await gone;
+  }));
+
+test("a file that begins while an agent only looks stays with the owner's browser", () =>
+  withPounce(async (harness) => {
+    const url = `http://${PUBLIC}/`;
+    const id = openedTab(await harness.ok("navigate", { browser: "owner", url }));
+    const tab = harness.deps.manager.getTab(id);
+    tab.browse = { dismissDialogs: true, blockDownloads: true };
+    await tab.page.click("#drop");
+    await loads(harness);
+    expect(await finishes(harness)).toBe(true);
+  }));
+
+test("a script cannot cancel a download in the owner's browser", () =>
+  withPounce(async (harness) => {
+    const url = `http://${PUBLIC}/`;
+    const tab = openedTab(await harness.ok("navigate", { browser: "owner", url }));
+    const { text } = await harness.call("run_script", {
+      tab,
+      code: `const [download] = await Promise.all([page.waitForEvent("download"), page.click("#drop")]);
+        await download.cancel();`,
+    });
+    expect(text).toContain("download.cancel is not a function");
+    expect(await finishes(harness)).toBe(true);
   }));
 
 test("a script hears of a download in the owner's browser and reads its file", () =>

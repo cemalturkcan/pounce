@@ -403,7 +403,7 @@ tab that cannot be closed stays shut.
   once a second. `size` is `null` while the site does not say it.
 - `path` is there only when it is `complete`. The file is Turp's then, to move away.
 - `held` and `secret` say how the tab was when the download began, because the tab can be gone.
-- One that is on its way when its tab closes is `broken`, without a file.
+- One that is on its way when its tab closes is `broken`, without a file. In the owner's browser it goes on and is told at its end.
 - **Filled:** The tab of a `download` is the one whose page or frame began it. When a link, a click with ctrl or shift or a
   middle click opens another tab for it, it is the tab the link was in. The file gets its name when it is complete; until then
   nothing stands in the folder of `path`.
@@ -411,6 +411,10 @@ tab that cannot be closed stays shut.
   like any other, and the file Chrome saved stays with the owner. Neither `collect_download` nor anything else here removes that one.
   Chrome can ask the owner first where to save or whether to keep a file; until they answer the download is `running`. When no copy
   can be made it is `broken`, and the agent is told where Chrome put the file.
+- **Filled:** Chrome is never told to end a download there. After `cancel_download` it is `cancelled` and after `collect_download`
+  forgotten, both without a copy, and Chrome loads the file on for the owner. When that browser itself ends, a running one is `broken`.
+- **Filled:** When a page of the owner's browser starts several files by itself, Chrome may hold back all after the first until the
+  owner allows them. It says nothing of that here, so such a file is no `download`. A click for each file avoids it.
 - **Filled:** In the agents' browser a file that cannot be saved to its folder is kept in `downloads/unsaved` of the data folder and
   told as `complete` with that `path`. One that was `broken` and goes on later is a new `download`. In the owner's browser Chrome
   says nothing of a download that goes on after it broke; the file is there, and nobody is told.

@@ -130,7 +130,7 @@ function browserWith(tab: () => Promise<Tab>, save?: Save) {
   const folder = arrivingDownloads({ dataDir: home });
   const caught = new CaughtFiles({ dataDir: home });
   const saveCaught: Save = (arriving) => caught.save(Promise.resolve(inbox()), arriving);
-  const arrivals = new Arrivals(session, async (arriving) => {
+  const arrivals = new Arrivals(session, false, async (arriving) => {
     const from = await tab();
     const saving = (save ?? saveCaught)(arriving);
     downloads.begin(from, arriving, saving);

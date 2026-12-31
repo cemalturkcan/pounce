@@ -105,7 +105,8 @@ export async function receiveDownload(
   tab.committingDocument = undefined;
   const { name } = arriving;
   if (tab.browse) {
-    pushEvent(tab, `a download of ${name} was blocked, because browsing only looks`);
+    const fate = tab.browser === "owner" ? "is left to the owner's Chrome" : "was blocked";
+    pushEvent(tab, `a download of ${name} ${fate}, because browsing only looks`);
     await arriving.cancel();
     return;
   }

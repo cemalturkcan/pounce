@@ -123,25 +123,32 @@ export async function hearDownloads(session: CDPSession) {
 
 type Progress = { receivedBytes: number; totalBytes: number; state: string; filePath?: string };
 
+type Named = { guid: string; name: string };
+
 export class Arriving {
   readonly at = Date.now();
   readonly guid: string;
   readonly name: string;
   readonly file: Promise<string>;
+  readonly wanted: Promise<string>;
   contextId?: string;
   received = 0;
   size: number | null = null;
   failed = false;
   progressed?: () => void;
   private readonly session: CDPSession;
+  private readonly leftToChrome: boolean;
   private readonly ended = Promise.withResolvers<string>();
+  private readonly dropped = Promise.withResolvers<never>();
 
-  constructor(session: CDPSession, guid: string, name: string) {
+  constructor(session: CDPSession, leftToChrome: boolean, { guid, name }: Named) {
     this.session = session;
+    this.leftToChrome = leftToChrome;
     this.guid = guid;
     this.name = name;
     this.file = this.ended.promise;
-    this.file.catch(() => undefined);
+    this.wanted = Promise.race([this.file, this.dropped.promise]);
+    this.wanted.catch(() => undefined);
   }
 
   advance({ receivedBytes, totalBytes, state, filePath }: Progress) {
@@ -159,6 +166,8 @@ export class Arriving {
   }
 
   async cancel() {
+    if (this.leftToChrome)
+      return this.dropped.reject(new Error("no longer wanted here; Chrome loads it for the owner"));
     await this.session
       .send("Browser.cancelDownload", { guid: this.guid, browserContextId: this.contextId })
       .catch(() => undefined);
@@ -166,7 +175,7 @@ export class Arriving {
 }
 
 export async function saveArriving(folder: Promise<string>, arriving: Arriving) {
-  const [place, raw] = await Promise.all([folder, arriving.file]);
+  const [place, raw] = await Promise.all([folder, arriving.wanted]);
   const target = await reserveDownload(place, arriving.name);
   try {
     await copyFile(raw, target);
@@ -178,7 +187,7 @@ export async function saveArriving(folder: Promise<string>, arriving: Arriving) 
 }
 
 export async function copyForAgent(folder: Promise<string>, arriving: Arriving) {
-  const file = await arriving.file;
+  const file = await arriving.wanted;
   return saveArriving(folder, arriving).catch(({ message }: Error) => {
     throw new Error(`no copy for the agents (${message}); Chrome saved it to ${file}`);
   });
@@ -243,10 +252,16 @@ export class Arrivals {
   private readonly loads = new Map<string, { begun: Begun; arriving: Arriving }>();
   private readonly session: CDPSession;
   private readonly receive: (arriving: Arriving, begun: Begun) => Promise<void>;
+  private readonly leftToChrome: boolean;
   private ending?: Promise<void>;
 
-  constructor(session: CDPSession, receive: (arriving: Arriving, begun: Begun) => Promise<void>) {
+  constructor(
+    session: CDPSession,
+    leftToChrome: boolean,
+    receive: (arriving: Arriving, begun: Begun) => Promise<void>,
+  ) {
     this.session = session;
+    this.leftToChrome = leftToChrome;
     this.receive = receive;
     session.on("Browser.downloadWillBegin", (begun) => {
       if (!this.loads.has(begun.guid)) this.begin(begun);
@@ -268,7 +283,10 @@ export class Arrivals {
   }
 
   private begin(begun: Begun) {
-    const arriving = new Arriving(this.session, begun.guid, begun.suggestedFilename);
+    const arriving = new Arriving(this.session, this.leftToChrome, {
+      guid: begun.guid,
+      name: begun.suggestedFilename,
+    });
     this.loads.set(begun.guid, { begun, arriving });
     const saving = this.receive(arriving, begun)
       .catch(({ code }: NodeJS.ErrnoException) => logEvent("download_failed", { code }, "warn"))
@@ -333,6 +351,7 @@ export class Downloads {
   }
 
   tabClosed(tab: Tab) {
+    if (tab.browser === "owner") return;
     for (const entry of this.entries.values())
       if (entry.tab === tab && entry.message.state === "running") void this.stop(entry, "broken");
   }

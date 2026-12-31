@@ -97,9 +97,10 @@ skipped ones are cases that only the other engine has. Every sample of
 `WEB_AGENT_ENGINE=playwright bun run test:e2e` passed with 2232 tests, 45 skipped, and the measurements below were taken, before the last
 repairs (scripts and frames in the owner's browser, display cookies, hanging pages, early dialogs, copies, the owner's downloads,
 `handoff` by session, the end of the owner's browser); neither was repeated whole. The specs of downloads, of the owner's tabs and
-windows, of both browsers, of questions and of private tabs passed again with that engine, 282 tests, 3 skipped. After downloads in the owner's
-browser were left to Chrome, the whole suite passed again in parts with the default engine; the download specs, `console` and
-`tools-site-logs` with `playwright` too.
+windows, of both browsers, of questions and of private tabs passed again with that engine, 282 tests, 3 skipped. The whole suite ran again in
+parts with the default engine after downloads in the owner's browser were left to Chrome and its end went back to
+`context.close()`: 2778 passed, 8 skipped, and 3 failed that passed when repeated. The specs of downloads, of the end of the
+owner's browser and of `console` passed with `playwright` too.
 
 The specs of `main`, unchanged, against this code: 1376 pass and 191 fail, each through one of the differences listed above; the
 same specs in this branch are changed for exactly those. The switch and the way back were rehearsed with a stand-in service and
@@ -148,9 +149,15 @@ one case looked at, the capture inside a tab with cookies of its own did not sta
   `internal-browser-default` (`leavingDownloads` in `src/browser/launch.ts`), and the events are switched on through an empty context
   that is dropped at once (`hearDownloads` in `src/browser/downloads.ts`); they then come for the whole browser. A download of an agent
   is copied from where Chrome says it lies to `agent` below the download folder. Playwright knows nothing of these downloads, so
-  scripts get `download` events from `src/browser/script-download.ts`, without `delete`. Chrome sends no event for one that is resumed
-  after it broke: the file is there, but a session is not told. When pounce stops, it ends this Chrome with SIGTERM, because the
-  browser protocol would cancel what is on its way; when pounce is killed, Chrome cancels it by itself, and finished files stay.
+  scripts get `download` events from `src/browser/script-download.ts`, without `cancel` and `delete`. Chrome sends no event for one
+  that is resumed after it broke: the file is there, but a session is not told. Nothing here sends it a cancel: when Turp or a
+  look-only visit drops a file, only the copy is left out, and when the tab closes, Chrome loads on and the file is told at its end.
+  With the last window the browser waits for a running download, but not for one resumed after it broke. When pounce stops, or
+  ends this Chrome in any other way, a running download is cancelled; finished files stay. The end goes through `context.close()`,
+  because Chrome ended by a signal loses the sign-ins, cookies and history of the last half minute.
+- **Several files at once.** After one automatic download in a page, Chrome may hold back the next ones until the owner allows
+  them ("download all" buttons, frames, scripts). It sends no event for a held file, so an agent hears only of the first. Each
+  click of its own brings its file. Chrome also asks the owner before it keeps an insecure or dangerous file.
 - **Downloads in the agents' browser** are caught in `DATA/downloads` and copied to `agent` below the download folder under their name,
   claimed with an exclusive create, numbered like Chrome (`name (1).ext`) and cut to 255 bytes. What was caught goes at the end of
   the browser, and only once it was saved; a file that cannot be saved is linked into `DATA/downloads/unsaved` and told from there.

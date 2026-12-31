@@ -24,6 +24,7 @@ const hasFrame = ({ frame, childFrames = [] }: FrameTree, id: string): boolean =
 async function frameTreeOf(session: CDPSession, targetId: string) {
   const { sessionId } = await session.send("Target.attachToTarget", { targetId });
   const answer = Promise.withResolvers<FrameTree>();
+  answer.promise.catch(() => undefined);
   const received = (event: { sessionId: string; message: string }) => {
     if (event.sessionId !== sessionId) return;
     const reply = parseJson(event.message, frameTreeReply);
