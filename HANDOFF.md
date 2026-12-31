@@ -21,9 +21,10 @@ The 28 tools of before are there with their names, and take what they took; `clo
 - `tabs` names the browser of each tab and both profiles.
 - The tabs of a session are closed when it ends or is lost. Without the socket a lost session still leaves them orphaned.
 - `pounce open` and links from other apps open in the owner's browser, in front of them, and are out of reach of the tools.
-- The windows of the agents are not on the desktop. `handoff` still notifies and waits, unless a program at the socket names the
-  session as one it shows, and brings the agents' window of the owner's browser forward for as long as it needs. In a tab of the
-  agents' browser the owner cannot do the step in the page; what can be done elsewhere, such as an approval on a phone, works.
+- The windows of the agents are not on the desktop. Unless a program at the socket names the session as one it
+  shows, `handoff` still notifies and waits in a tab of the owner's browser, and brings the agents' window there forward for as
+  long as it needs. In a tab of the agents' browser, which the owner cannot see, it fails at once without a notification and
+  names the way: open the address with `browser: "owner"` and hand off there, or ask in the conversation.
 
 ## The switch
 
@@ -62,7 +63,13 @@ the service (`systemctl --user cat <unit>` shows all three), `REPO` a clone with
    - a job of Turp opens a public page: its tab shows live in Turp, and no window, focus or sound came to the desktop;
    - the owner takes that tab, clicks and gives it back;
    - `navigate` with `browser: "owner"` to a site they are signed in to shows them signed in, and the desktop stays as it was;
-   - the owner downloads a file in a tab of their own: it is in their download folder with its real name.
+   - the owner downloads a file in a tab of their own, once with a click and once with a middle click on the link: both are in
+     their download folder with their real name;
+   - the owner opens an incognito window (Ctrl+Shift+N) and closes it again: their browser stays, with all its tabs, and
+     `pounce open <address>` still opens a tab in it;
+   - `handoff` in a tab of the owner's browser, in a session no program shows, brings that tab forward with a notification and
+     returns when the step is done; in a tab of the agents' browser it fails at once, names `browser: "owner"`, and nobody is
+     notified.
 6. **Then** copy `skills/pounce/SKILL.md` to where the agents read it, and have every agent connect anew: the list of tools changed.
 7. **On a fault put the old folder back:**
    ```sh
@@ -82,16 +89,16 @@ stand-in browser only, where Chrome stayed; the tools now refuse to set a page i
 
 ## Checked
 
-On Bun 1.5.0 with Chrome: format, lint, types and 2150 unit tests pass, and so do 2702 e2e tests, run file by file, 8 skipped. One of
-them, the time that reads through a ref may take, failed once on a busy machine and passed when its file ran again. The skipped
-ones are cases that only the other engine has. Every sample of
+On Bun 1.5.0 with Chrome: format, lint, types and 2150 unit tests pass, and so do 2751 e2e tests, run in parts, 8 skipped. The
+skipped ones are cases that only the other engine has. Every sample of
 `tests/screens-socket` was sent to a running pounce or provoked from it, but `not_there_yet`, which it never says.
 
 `WEB_AGENT_ENGINE=playwright bun run test:e2e` passed with 2232 tests, 45 skipped, and the measurements below were taken, before the last
 repairs (scripts and frames in the owner's browser, display cookies, hanging pages, early dialogs, copies, the owner's downloads,
-`handoff` by session, the end of the owner's browser); neither was repeated.
+`handoff` by session, the end of the owner's browser); neither was repeated whole. The specs of downloads, of the owner's tabs and
+windows, of both browsers, of questions and of private tabs passed again with that engine, 282 tests, 3 skipped.
 
-The specs of `main`, unchanged, against this code: 1376 pass and 190 fail, each through one of the differences listed above; the
+The specs of `main`, unchanged, against this code: 1376 pass and 191 fail, each through one of the differences listed above; the
 same specs in this branch are changed for exactly those. The switch and the way back were rehearsed with a stand-in service and
 data folder: production packages, `healthz`, socket, one tab, then the old tree on the saved data.
 
@@ -120,6 +127,10 @@ one case looked at, the capture inside a tab with cookies of its own did not sta
   frame and its openers to a tab; local addresses fail for the agents' tabs only. A frame that no page claims is stopped.
   The search (`src/browser/target-families.ts`) also serves the agents' browser, where a page with the shared cookies gets no local
   address (`src/browser/clean-tabs.ts`).
+- **Other windows of the owner's browser** (`src/screens/owner-tabs.ts`). Pounce asks Chrome for its windows when the list is asked
+  for and registers no listener there: one on `chrome.windows` ended the whole browser when an incognito window opened. Pages of
+  another profile, incognito and guest windows included, are neither listed nor watched. Playwright itself still attaches to them,
+  as it does on `main`, and puts the console and passkey scripts of the browser into them.
 - **Scripts in the owner's browser** (`src/script/owner-access.ts`) reach the methods and events that are named there and nothing
   else. A new Playwright method is refused until it is added to that list. What a script set for its tab goes back to what `emulate`
   holds for it; when the page does not answer within 2 s the script ends anyway, and the tools refuse the tab (`restoring` in
