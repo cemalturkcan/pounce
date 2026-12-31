@@ -290,6 +290,51 @@ test("a tab with the local cookies of its job is still heard on its next page", 
   ).toBe("heard");
 });
 
+async function waiting(tab: Tab) {
+  await tab.page.evaluate(() => void setTimeout(() => confirm("Sure?")));
+  return repeatUntil(async () => tab.dialog?.dialog, { delayMs: () => 20, giveUp: () => false });
+}
+
+test("a tab with the local cookies of its job is heard once its dialog is answered", async () => {
+  const tab = await localTone(1500);
+  const peer = connect();
+  const dialog = await waiting(tab);
+  expect(await peer.listen(tab, true)).toMatchObject({ kind: "done" });
+  await dialog?.dismiss();
+  expect(await peer.audio(tab)).toEqual([1500]);
+});
+
+test("a listen that ends while the page waits at a dialog leaves no capture behind", async () => {
+  const tab = await localTone(1500);
+  const session = await tab.page.context().newCDPSession(tab.page);
+  const { frameTree } = await session.send("Page.getFrameTree");
+  const { executionContextId: contextId } = await session.send("Page.createIsolatedWorld", {
+    frameId: frameTree.frame.id,
+    worldName: "pounce-sound",
+  });
+  const inWorld = async (expression: string) =>
+    (await session.send("Runtime.evaluate", { contextId, expression, returnByValue: true })).result
+      .value;
+  await inWorld(`globalThis.tracks = [];
+    const show = navigator.mediaDevices.getDisplayMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getDisplayMedia = async (options) => {
+      const stream = await show(options);
+      tracks.push(...stream.getAudioTracks());
+      return stream;
+    };`);
+  const peer = connect();
+  const dialog = await waiting(tab);
+  expect(await peer.listen(tab, true)).toMatchObject({ kind: "done" });
+  expect(await peer.listen(tab, false)).toMatchObject({ kind: "done" });
+  await dialog?.dismiss();
+
+  expect(await peer.hear(tab)).toEqual([1500]);
+  expect(await peer.listen(tab, false)).toMatchObject({ kind: "done" });
+
+  const states = await inWorld("tracks.map((track) => track.readyState).join()");
+  expect(states).toMatch(/^ended(,ended)*$/);
+});
+
 test("the size of a page stays when somebody listens to it", async () => {
   const tab = await localTone(1500);
   const size = () => tab.page.evaluate(() => [innerWidth, innerHeight]);

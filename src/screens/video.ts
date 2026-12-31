@@ -114,8 +114,8 @@ export class Video {
       bytes,
       whole: codec !== null,
       codec,
-      width: width + (width % 2),
-      height: height + (height % 2),
+      width,
+      height,
     } as const;
   }
 }

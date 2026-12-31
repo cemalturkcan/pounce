@@ -679,6 +679,42 @@ test("a dialog that comes while a picker is open is answered first, then the pic
   expect(await page.locator("#date").inputValue()).toBe("2026-12-05");
 });
 
+test.each([
+  ["begins to listen", null, { kind: "listen", on: true }],
+  ["listens no more", { kind: "listen", on: true }, { kind: "listen", on: false }],
+  ["takes the tab", null, { kind: "take" }],
+  ["gives the tab back", { kind: "take" }, { kind: "give" }],
+  ["makes the tab secret", null, { kind: "secret" }],
+] as const)(
+  "a page that waits at a dialog is shown when Turp %s first",
+  async (_, before, first) => {
+    const { page, tab, peer } = await open();
+    if (before) {
+      peer.send({ ...before, id: 1, tab });
+      expect(await peer.done(1)).toMatchObject({ kind: "done" });
+    }
+    void page.click("#confirm").catch(() => undefined);
+    await asked(peer, tab, "dialog");
+
+    peer.send({ ...first, id: 2, tab });
+    peer.send({ kind: "watch", id: 3, view: 1, tab, surface: "page", format: "jpeg", width: 380 });
+
+    expect(await peer.next((m) => m.kind === "picture")).toMatchObject({ tab, whole: true });
+  },
+);
+
+test("a page that asks about the size it is given is shown", async () => {
+  const { page, tab, peer, take } = await open();
+  const hold = await take();
+  await page.evaluate(() => addEventListener("resize", () => void confirm("Wider?")));
+  peer.send({ kind: "fit", id: 2, tab, hold, size: { width: 520, height: 400 } });
+  await asked(peer, tab, "dialog");
+
+  peer.send({ kind: "watch", id: 3, view: 1, tab, surface: "page", format: "jpeg", width: 380 });
+
+  expect(await peer.next((m) => m.kind === "picture")).toMatchObject({ tab, whole: true });
+});
+
 test("the answer to a dialog passes a request that the dialog holds up", async () => {
   const { page, tab, peer, take, said } = await open();
   const hold = await take();

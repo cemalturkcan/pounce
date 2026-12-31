@@ -123,6 +123,11 @@ function runsAsService(cgroup: string) {
   return unit === SERVICE_NAME || unit === LEGACY_SERVICE;
 }
 
+function withUtf8Names(env: Record<string, string>) {
+  const language = env.LANGUAGE || env.LC_ALL || env.LC_MESSAGES || env.LANG;
+  return { ...env, ...(language && { LANGUAGE: language }), LC_ALL: "C.UTF-8" };
+}
+
 export async function launchEnvironment(
   env: NodeJS.ProcessEnv,
   runner: Runner,
@@ -132,7 +137,7 @@ export async function launchEnvironment(
     value === undefined ? [] : [[key, value] as const],
   );
   const session = runsAsService(cgroup) ? await sessionDisplay(runner) : [];
-  return Object.fromEntries([...inherited, ...session]);
+  return withUtf8Names(Object.fromEntries([...inherited, ...session]));
 }
 
 async function virtualDisplay(folder: string) {

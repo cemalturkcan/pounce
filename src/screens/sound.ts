@@ -2,6 +2,7 @@ import { nativeId } from "./native-tabs.ts";
 import { extensionWorker, ownTabSound, soundExtension } from "./extension/index.ts";
 import type { BrowserContext, CDPSession, Frame } from "playwright-core";
 import { z } from "zod";
+import { unlessDialog } from "../browser/dialogs.ts";
 import type { Tab } from "../browser/tab.ts";
 import { parseJson, parseJsonOrThrow } from "../shared/decode.ts";
 import {
@@ -49,7 +50,7 @@ type Device = {
   tabId?: (tab: Tab) => Promise<number>;
 };
 const devices = new WeakMap<BrowserContext, Promise<Device>>();
-const pageDevices = new WeakMap<Tab, Promise<Device>>();
+const pageDevices = new WeakMap<Tab, Device>();
 const sources = new WeakMap<Tab, Source>();
 const BINDING = "pounceSound";
 const WORLD = "pounce-sound";
@@ -140,16 +141,25 @@ function deviceFor(context: BrowserContext, dataDir: string) {
   return opening;
 }
 
-async function openInPage(tab: Tab): Promise<Device> {
+async function bindInPage(tab: Tab, streams: Device["streams"]) {
   const session = await tab.session;
-  const streams = new Map<string, Source>();
   session.on("Runtime.bindingCalled", ({ name, payload }) => {
     if (name !== BINDING) return;
     const { id, data } = parseJsonOrThrow(payload, packet);
     if (data !== null) streams.get(id)?.send(Buffer.from(data, "base64"));
   });
   await session.send("Runtime.addBinding", { name: BINDING, executionContextName: WORLD });
+  return session;
+}
+
+function pageDevice(tab: Tab): Device {
+  const active = pageDevices.get(tab);
+  if (active) return active;
+  const streams: Device["streams"] = new Map();
+  const binding = bindInPage(tab, streams);
+  binding.catch(() => pageDevices.delete(tab));
   async function run(expression: string) {
+    const session = await binding;
     const { frameTree } = await session.send("Page.getFrameTree");
     const { executionContextId: contextId } = await session.send("Page.createIsolatedWorld", {
       frameId: frameTree.frame.id,
@@ -163,18 +173,9 @@ async function openInPage(tab: Tab): Promise<Device> {
     });
     if (exceptionDetails) throw new Error("Tab sound command failed.");
   }
-  return { streams, run };
-}
-
-function pageDevice(tab: Tab) {
-  const active = pageDevices.get(tab);
-  if (active) return active;
-  const opening = openInPage(tab).catch((cause) => {
-    pageDevices.delete(tab);
-    throw cause;
-  });
-  pageDevices.set(tab, opening);
-  return opening;
+  const device = { streams, run };
+  pageDevices.set(tab, device);
+  return device;
 }
 
 class Source {
@@ -182,6 +183,7 @@ class Source {
   private readonly id = crypto.randomUUID();
   private readonly tab: Tab;
   private readonly device: Device;
+  private begun: Promise<unknown> = Promise.resolve();
 
   constructor(tab: Tab, device: Device) {
     this.tab = tab;
@@ -191,18 +193,16 @@ class Source {
   async start(context: ScreenContext) {
     if (context.signal.aborted) return;
     this.device.streams.set(this.id, this);
-    try {
-      await this.begin();
-    } catch (cause) {
-      this.release();
-      throw cause;
-    }
-    if (!this.device.streams.has(this.id)) throw new Error("Capture ended during startup.");
-    if (this.tab.page.isClosed()) return this.stop();
     sources.set(this.tab, this);
     this.tab.page.once("close", this.closed);
     if (!this.device.tabId) this.tab.page.on("framenavigated", this.navigated);
     this.add(context);
+    const beginning = this.begin().catch((cause) => {
+      this.release();
+      throw cause;
+    });
+    await unlessDialog(this.tab, beginning);
+    if (!this.device.streams.has(this.id)) throw new Error("Capture ended during startup.");
   }
 
   send(bytes: Buffer<ArrayBuffer>) {
@@ -216,7 +216,13 @@ class Source {
     }
   }
 
-  private async begin() {
+  private begin() {
+    const beginning = this.capture();
+    this.begun = Promise.allSettled([this.begun, beginning]);
+    return beginning;
+  }
+
+  private async capture() {
     const target = await this.device.tabId?.(this.tab);
     return this.device.run(
       `startSound(${JSON.stringify(this.id)},${JSON.stringify(target ?? null)})`,
@@ -240,8 +246,9 @@ class Source {
     this.device.streams.delete(this.id);
   }
 
-  private stop() {
+  private async stop() {
     this.release();
+    await this.begun;
     return this.device.run("stopSound(" + JSON.stringify(this.id) + ")");
   }
 
@@ -257,8 +264,20 @@ class Source {
 
   async remove(send: Send) {
     this.subscribers.get(send)?.();
-    if (this.subscribers.delete(send) && !this.subscribers.size) await this.stop();
+    if (this.subscribers.delete(send) && !this.subscribers.size)
+      await unlessDialog(this.tab, this.stop());
   }
+}
+
+async function listen(context: ScreenContext, tab: Tab) {
+  const shared = await context.manager.ensureContext("agents");
+  const device =
+    shared === tab.page.context()
+      ? await deviceFor(shared, context.manager.config.dataDir)
+      : pageDevice(tab);
+  const source = sources.get(tab);
+  if (source) source.add(context);
+  else await new Source(tab, device).start(context);
 }
 
 export async function sound(context: ScreenContext, request: RequestOf<"listen">): Promise<Answer> {
@@ -267,16 +286,7 @@ export async function sound(context: ScreenContext, request: RequestOf<"listen">
     throw new ScreenError("unknown_tab", "This tab is not open.");
   if (tab.browser !== "agents")
     throw new ScreenError("refused", "The owner's browser does not share sound.");
-  const source = sources.get(tab);
-  if (!request.on || context.signal.aborted) await source?.remove(context.send);
-  else if (source) source.add(context);
-  else {
-    const shared = await context.manager.ensureContext("agents");
-    const added =
-      shared === tab.page.context()
-        ? new Source(tab, await deviceFor(shared, context.manager.config.dataDir))
-        : new Source(tab, await pageDevice(tab));
-    await added.start(context);
-  }
+  if (request.on) await listen(context, tab);
+  else await sources.get(tab)?.remove(context.send);
   return { message: { kind: "done", id: request.id, to: "listen" } };
 }

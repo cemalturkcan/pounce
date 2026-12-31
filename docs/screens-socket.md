@@ -197,8 +197,9 @@ A tab:
   the browser gives none; `protected`, the browser does not let it be captured. The next picture ends it.
 - **Filled:** A width asks for a JPEG thumbnail. An explicit `whole` or a new watch also refreshes a still page.
   Requests for one view keep their order across tabs. Its number starts over on replacement. When PNG takes
-  longer than the gap between changes, the page switches to JPEG until it is still for that long. H.264 pads
-  odd dimensions to even ones without scaling.
+  longer than the gap between changes, the page switches to JPEG until it is still for that long.
+- **Filled:** H.264 has even sides only. For a page with an odd one the video has one px more at the right or the bottom,
+  without scaling, and `width` and `height` say how much of it is the page. The rest is not to be drawn.
 - **Filled:** A socket that has not drained gets a fresh whole picture after the drain, not a queue of old ones.
   A silent view resumes with a whole picture too. Page input needs a picture of this document on this connection.
 - Sound comes from tabs of the agents' browser alone; `listen` for one of the owner's is `refused`.
@@ -208,7 +209,8 @@ A tab:
   at 48 kHz. A slow connection misses packets rather than playing them late.
 - **Filled:** A tab with cookies of its own, a local or a clean one, is captured from within its page, which Chrome allows only
   at `https` addresses and on this machine. Another `http` address has no sound there: `listen` is `failed`. A new document
-  goes on being heard.
+  goes on being heard. While such a page waits at a dialog `listen` is `done` at once, and what it asks for holds from the
+  answer on.
 
 ## The owner's hand on a tab
 

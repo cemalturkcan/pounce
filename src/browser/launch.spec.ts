@@ -111,3 +111,14 @@ test("a daemon started from a terminal that runs in its own unit keeps its own d
 
   expect(env.DISPLAY).toBe(":0");
 });
+
+test.each([
+  ["LANGUAGE", { LANGUAGE: "fr:de", LC_ALL: "tr_TR.UTF-8", LANG: "en_US.UTF-8" }, "fr:de"],
+  ["LC_ALL", { LC_ALL: "tr_TR.UTF-8", LC_MESSAGES: "de_DE.UTF-8" }, "tr_TR.UTF-8"],
+  ["LC_MESSAGES", { LC_MESSAGES: "de_DE.UTF-8", LANG: "en_US.UTF-8" }, "de_DE.UTF-8"],
+  ["LANG", { LANG: "tr_TR.UTF-8" }, "tr_TR.UTF-8"],
+])("Chrome keeps the language that %s names", async (_, language, kept) => {
+  const env = await launchEnvironment(language, userManager(""), TERMINAL_CGROUP);
+
+  expect(env.LANGUAGE).toBe(kept);
+});

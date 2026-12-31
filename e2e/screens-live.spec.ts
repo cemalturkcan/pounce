@@ -199,6 +199,20 @@ test("whole sends a fresh Annex B random access picture on a still page", async 
   }
 });
 
+test("H.264 of a page with odd sides has the size of the page and decodes to one that holds it", async () => {
+  const { page, peer, tab } = await open();
+  await page.setViewportSize({ width: 641, height: 399 });
+  await page.screenshot();
+  const { message, bytes } = await peer.watch(tab, "h264");
+  const decoded = Bun.spawnSync(
+    ["ffmpeg", "-loglevel", "error", "-f", "h264", "-i", "pipe:0", "-f", "framecrc", "pipe:1"],
+    { stdin: bytes },
+  );
+
+  expect([message.width, message.height]).toEqual([641, 399]);
+  expect(decoded.stdout.toString()).toContain("#dimensions 0: 642x400");
+});
+
 test("the first press focuses the field and committed Turkish text arrives whole", async () => {
   const { input, page } = await held();
   await inSequence(["down", "up"] as const, (phase) =>
