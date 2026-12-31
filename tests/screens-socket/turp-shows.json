@@ -1,0 +1,8 @@
+{
+  "from": "turp",
+  "message": {
+    "kind": "shows",
+    "id": 37,
+    "sessions": ["9b1d5c1e-3f0a-4a57-9d0e-1c2b3a4d5e6f", "c2a9d8f4-6e1d-4a53-8f0a-7d9b1c5e2a22"]
+  }
+}

@@ -65,6 +65,9 @@ function dispatch(context: ScreenContext, request: Request): Answer | Promise<An
       return hand(context, request);
     case "secret":
       return secret(context, request);
+    case "shows":
+      context.screens.show(context.send, request.sessions);
+      return { message: { kind: "done", to: "shows", id: request.id } };
     case "owner_list":
     case "owner_open":
     case "owner_front":
@@ -257,6 +260,7 @@ function serve(
   socket.on("error", () => socket.destroy());
   socket.once("close", () => {
     listeners.delete(send);
+    screens.left(send);
     controller.abort();
   });
 }
@@ -343,7 +347,6 @@ async function listen(
     },
     manager.redactor,
   );
-  screens.watched = () => listeners.size > 0;
   const server = createServer((socket) => {
     sockets.add(socket);
     socket.once("close", () => sockets.delete(socket));
@@ -355,6 +358,7 @@ async function listen(
   chmodSync(file, 0o600);
   manager.screens = screens;
   return () => {
+    screens.stopped();
     for (const socket of sockets) socket.destroy();
     server.close();
     rmSync(file, { force: true });

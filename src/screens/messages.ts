@@ -200,6 +200,7 @@ export const fromTurp = z.discriminatedUnion("kind", [
   }),
   z.strictObject({ kind: z.literal("move"), id: positive, tab: name, session: name }),
   z.strictObject({ kind: z.literal("secret"), id: positive, tab: name }),
+  z.strictObject({ kind: z.literal("shows"), id: positive, sessions: z.array(name) }),
   z.strictObject({
     kind: z.literal("expect"),
     id: positive,
@@ -256,6 +257,7 @@ const plainDone = z.strictObject({
     "close",
     "move",
     "secret",
+    "shows",
     "expect",
     "forget",
     "cancel_download",
@@ -419,6 +421,7 @@ export const TURP_KINDS = [
   "open",
   "move",
   "secret",
+  "shows",
   "expect",
   "forget",
   "cancel_download",

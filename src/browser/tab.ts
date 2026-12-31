@@ -107,6 +107,7 @@ export type Tab = {
   popupChecks: Set<PopupCheck>;
   downloads: { at: number; name: string; saving: Promise<string> }[];
   heldDownloads?: string[];
+  handoff?: AbortController;
   openerId?: string;
   birth?: ReturnType<typeof Promise.withResolvers<void>>;
   group?: Set<Tab>;

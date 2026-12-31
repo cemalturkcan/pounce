@@ -43,7 +43,8 @@ Numbers are unsigned, 32 bits, big-endian. A message is its length and its conte
 
 The version is 1. Both sides send `hello` with it as soon as they are connected, and nothing else before they have read the
 other one. When the versions differ, pounce sends the error `version` and closes the connection. A change of any kind,
-field or code gives a new version.
+field or code gives a new version. **Filled:** That begins with the first pounce that serves this socket in use. Until then a
+change goes into version 1, and both sides change together.
 
 ## Requests and their answers
 
@@ -275,6 +276,7 @@ touch.
 | ------ | ---------- | ----------------------------------------------------------------------------------------------------------- |
 | Turp   | `expect`   | `tab`, `question`, an id of Turp, and `when`: `type` `address` with `address`, or `type` `text` with `text` |
 | Turp   | `forget`   | `question`: it is over. One that is not known is confirmed too                                              |
+| Turp   | `shows`    | `sessions`, the MCP sessions whose tabs it shows to the owner; the list takes the place of the one before   |
 | pounce | `happened` | `tab`, `question`                                                                                           |
 
 An address holds when the page has the same origin and its path is the same or lies below; what follows `?` counts only when
@@ -289,10 +291,19 @@ comes once, and the question is forgotten with it. `expect` for a secret tab is 
 - **Filled:** `expect` does not wait behind a `take` of its tab. For a question that is expected already the new one replaces the
   old. `happened` goes to the connection that asked, whoever has the tab, and never comes after the `done` of `forget`. An
   expectation ends with its tab, without a word.
-- **Filled:** While a program is connected, the tool `handoff` brings no window forward, notifies nobody and does not wait. It
-  answers at once with the tab, what is needed and when it is done, and the agent asks its owner with that. Without such a
-  program it works as before: it notifies and waits. The tab is not on the owner's desktop then, so only a step that is
-  done elsewhere, such as an approval on a phone, can be done.
+- **Filled:** When a connected program names in `shows` both the session that calls the tool `handoff` and that of the tab, the
+  tool brings no window forward, notifies nobody and does not wait. It answers at once with the tab, what is needed and when
+  it is done, and the agent asks its owner with that. For every other session it brings the tab forward, notifies and waits.
+- **Filled:** `shows` may name no session, or one that pounce does not know. It counts for its own connection. Turp says it after
+  each `tabs`, and before the first call of a new session.
+- **Filled:** When the last connection that shows the session of a `handoff` ends before the step is done and before its
+  `timeout_ms` is over, pounce asks the owner itself: it brings the tab forward, notifies, and waits `timeout_ms` anew. The
+  agent hears how it went with its next action on the tab. A tab that was marked secret, has closed or got a newer `handoff` since is
+  left alone. The end of pounce itself asks nobody.
+- **Filled:** Forward means for a tab in the owner's browser that the agents' window there comes onto the desktop with the tab in
+  front, and goes back when no `handoff` needs it any more. When the time ran out it stays until the tab closes or a later
+  `handoff` of it is done, because the owner may still be at it. The agents' browser has no window on the desktop, so in its
+  tabs only a step that is done elsewhere, such as an approval on a phone, can be done.
 
 ### What stays covered
 
@@ -456,7 +467,7 @@ was not sent yet is not closed when the owner says stop. Without a running brows
   window controls from a hidden, non-interactive Chrome resource, without an extension in the owner's browser.
   The agents' own window is never a destination. A new personal tab goes in the last used personal window or,
   if there is none, in a new one. On Hyprland only an explicit personal open or front brings the named window
-  out of the silent workspace; the agents’ window stays there. The private ids last for the life of the native tabs and are not recycled.
+  out of the silent workspace; the agents’ window comes out for a `handoff` only. The private ids last for the life of the native tabs and are not recycled.
 - **Filled:** `pounce open` and `POST /open` open a personal tab in the same way as `owner_open`, with or without a program at
   the socket.
 - **Filled:** Pounce stops page input and pauses the renderers for the final check. A missing frame, an incomplete
@@ -467,11 +478,11 @@ was not sent yet is not closed when the owner says stop. Without a running brows
 
 ## When the connection ends
 
-| Ends with it                                                                                     | Stays                                                 |
-| ------------------------------------------------------------------------------------------------ | ----------------------------------------------------- |
-| views, listening, what is expected, a `take` that waits, keys that are down, the size of a `fit` | tabs, a confirmed `hold`, `kept`, `secret`, downloads |
+| Ends with it                                                                                                    | Stays                                                 |
+| --------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| views, listening, what is expected, what is shown, a `take` that waits, keys that are down, the size of a `fit` | tabs, a confirmed `hold`, `kept`, `secret`, downloads |
 
-No tab is opened, closed or given back by it. Turp connects again, reads `tabs` and compares; what it wants to watch, hear and
-expect it says anew. An `input` or another request without an answer is not sent again.
+No tab is opened, closed or given back by it. Turp connects again, reads `tabs` and compares; what it shows and wants to watch,
+hear and expect it says anew. An `input` or another request without an answer is not sent again.
 
 When pounce itself ends, all of this is gone with its browsers, but the files of complete downloads, and `tabs` is empty at the next start.

@@ -183,6 +183,14 @@ export async function openPersonalTab(context: BrowserContext) {
   return state.newTab();
 }
 
+export async function lendWindow(page: Page) {
+  await contexts.get(page.context())?.lend(page);
+}
+
+export async function takeBackWindow(page: Page) {
+  await contexts.get(page.context())?.takeBack(page);
+}
+
 export async function openAccountTab(context: BrowserContext, windowId: number, marker: string) {
   const state = contexts.get(context);
   if (!state?.control) return false;
@@ -220,19 +228,82 @@ class PersonalBrowser {
     return chromeWindows.parse(await evaluate("personalWindows()"));
   }
   private readonly windowsById = new Map<number, string>();
-  private async show(page: Page, title?: string) {
+  private readonly lent = new Map<number, Set<Page>>();
+  private moving: Promise<unknown> = Promise.resolve();
+  private get desktop() {
     const browser = this.context.browser();
-    const desktop = browser && ownerDisplays.get(browser);
-    if (!desktop) return;
+    return browser && ownerDisplays.get(browser);
+  }
+  private inTurn(work: () => Promise<void>) {
+    const turn = this.moving.then(() => withTimeout(work(), ACTION_TIMEOUT_MS, ended));
+    this.moving = turn.catch(() => undefined);
+    return turn;
+  }
+  lend(page: Page) {
+    return this.inTurn(async () => {
+      const session = await pageSession(page);
+      const { windowId } = await session.send("Browser.getWindowForTarget");
+      const pages = this.lent.get(windowId) ?? new Set<Page>();
+      this.lent.set(windowId, pages);
+      if (!pages.has(page))
+        page.once("close", () => void this.takeBack(page).catch(() => undefined));
+      pages.add(page);
+      await session.send("Browser.setWindowBounds", {
+        windowId,
+        bounds: { windowState: "normal" },
+      });
+      await page.bringToFront();
+      if (!this.desktop) return;
+      const title = await page.title();
+      try {
+        await this.raise(page, windowId);
+      } finally {
+        await page.evaluate((text) => {
+          document.title = text;
+        }, title);
+      }
+    });
+  }
+  takeBack(page: Page) {
+    return this.inTurn(async () => {
+      const [windowId, pages] = [...this.lent].find(([, lent]) => lent.has(page)) ?? [];
+      if (windowId === undefined || !pages) return;
+      pages.delete(page);
+      if (pages.size) return;
+      this.lent.delete(windowId);
+      const { desktop } = this;
+      const address = this.windowsById.get(windowId);
+      if (desktop && address)
+        await runCommand([
+          "hyprctl",
+          "-i",
+          desktop.signature,
+          "eval",
+          `hl.dispatch(hl.dsp.window.move({window="address:${address}",workspace="special:${desktop.name}",follow=false}))`,
+        ]);
+      const { session } = await this.start();
+      await session.send("Browser.setWindowBounds", {
+        windowId,
+        bounds: { windowState: "minimized" },
+      });
+    });
+  }
+  private async show(page: Page, title?: string) {
+    if (!this.desktop) return;
     const { windowId } = await (await pageSession(page)).send("Browser.getWindowForTarget");
     if (windowId === this.accountWindow) throw missing();
+    await this.raise(page, windowId, title);
+  }
+  private async raise(page: Page, windowId: number, title?: string) {
+    const { desktop } = this;
+    if (!desktop) return;
+    const known = this.windowsById.get(windowId);
     const marker = title ?? crypto.randomUUID();
-    if (title === undefined)
+    if (title === undefined && !known)
       await page.evaluate((text) => {
         document.title = text;
       }, marker);
     const run = (...args: string[]) => runCommand(["hyprctl", "-i", desktop.signature, ...args]);
-    const known = this.windowsById.get(windowId);
     const until = Date.now() + ACTION_TIMEOUT_MS;
     const found = await repeatUntil(
       async () => {

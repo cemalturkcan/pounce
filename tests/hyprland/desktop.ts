@@ -3,6 +3,7 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import { z } from "zod";
 import { BrowserManager } from "../../src/browser/manager.ts";
 import { loadConfig } from "../../src/config/config.ts";
+import { lendWindow, takeBackWindow } from "../../src/screens/owner-tabs.ts";
 import { startScreens } from "../../src/screens/socket.ts";
 import { connectSocket } from "../../e2e/screens-peer.ts";
 import { repeatUntil } from "../../src/shared/async.ts";
@@ -116,8 +117,6 @@ async function checkWindows(signature: string) {
       } finally {
         end();
       }
-      await manager.closeTab(tab.id);
-      focused();
       assert(
         !events
           .split("\n")
@@ -127,6 +126,25 @@ async function checkWindows(signature: string) {
           ),
         events,
       );
+      const agents = () => clients().find((item) => item.class !== "sentinel")?.workspace.name;
+      const silent = agents();
+      assert(silent?.startsWith("special:pounce-"));
+      const title = await tab.page.title();
+      const lent = async () => {
+        await lendWindow(tab.page);
+        await waitFor(() => (active()?.startsWith("pounce-") ? true : undefined));
+        assert(!agents()?.startsWith("special:"));
+        assert.equal(await tab.page.title(), title);
+      };
+      const taken = async <T>(finish: () => Promise<T>) => {
+        await finish();
+        await waitFor(() => (agents() === silent ? true : undefined));
+        await waitFor(() => (active() === "sentinel" ? true : undefined));
+      };
+      await lent();
+      await taken(() => takeBackWindow(tab.page));
+      await lent();
+      await taken(() => manager.closeTab(tab.id));
       const stopScreens = await startScreens(manager, () => false);
       assert(manager.screens);
       const peer = await connectSocket(manager.screens.path);

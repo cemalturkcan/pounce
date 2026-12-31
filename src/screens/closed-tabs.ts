@@ -82,6 +82,7 @@ export function closedToAgents(tab: Tab) {
 export function seal(tab: Tab, opener?: Tab) {
   if (!tab.screen || families.has(tab)) return;
   tab.screen.secret = true;
+  tab.handoff?.abort();
   activeLogger()?.silenceTab(tab.id);
   const family = (opener && families.get(opener)) ?? { root: tab, children: new Set<Tab>() };
   families.set(tab, family);

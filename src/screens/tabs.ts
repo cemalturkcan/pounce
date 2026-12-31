@@ -1,3 +1,4 @@
+import { EventEmitter, once } from "node:events";
 import { windowOpened, windowClosed, ownerClosing } from "./window.ts";
 import { closePopups, rootGone, seal } from "./closed-tabs.ts";
 import { z } from "zod";
@@ -58,7 +59,8 @@ export class ScreenTabs {
   readonly asks: Asks;
   readonly covers: Covers;
   readonly downloads: Downloads;
-  watched = () => false;
+  private readonly shown = new Map<Send, ReadonlySet<string>>();
+  private readonly lines = new EventEmitter().setMaxListeners(0);
 
   constructor(
     path: string,
@@ -72,6 +74,27 @@ export class ScreenTabs {
     this.asks = new Asks(broadcast);
     this.covers = new Covers(redactor, (tab) => this.privateTyped(tab));
     this.downloads = new Downloads(broadcast);
+  }
+
+  show(program: Send, sessions: string[]) {
+    this.shown.set(program, new Set(sessions));
+  }
+
+  shows(session: string) {
+    return [...this.shown.values()].some((sessions) => sessions.has(session));
+  }
+
+  left(program: Send) {
+    if (this.shown.delete(program)) this.lines.emit("lost");
+  }
+
+  stopped() {
+    this.shown.clear();
+  }
+
+  async unshown(session: string, signal: AbortSignal): Promise<void> {
+    await once(this.lines, "lost", { signal });
+    if (this.shows(session)) await this.unshown(session, signal);
   }
 
   list() {

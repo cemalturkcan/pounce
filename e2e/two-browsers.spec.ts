@@ -605,6 +605,66 @@ test("a script can choose an account tab without changing its default browser", 
   expect(result).toContain('["Account",false]');
 });
 
+async function windowOf(tab: string) {
+  const { page } = mcp.deps.manager.getTab(tab);
+  const session = await page.context().newCDPSession(page);
+  try {
+    const { bounds } = await session.send("Browser.getWindowForTarget");
+    return {
+      state: bounds.windowState,
+      shown: await page.evaluate(() => document.visibilityState),
+    };
+  } finally {
+    await session.detach();
+  }
+}
+
+const becomes = (tab: string, state: string) =>
+  repeatUntil(async () => ((await windowOf(tab)).state === state ? state : undefined), {
+    delayMs: () => 20,
+    giveUp: (made) => made >= 250,
+  });
+
+const signsIn = (tab: string) =>
+  mcp.deps.manager.getTab(tab).page.evaluate(() => {
+    document.body.append(Object.assign(document.createElement("p"), { textContent: "Signed in" }));
+  });
+
+const handsOver = (tab: string) =>
+  mcp.ok("handoff", { tab, message: "Enter the code.", until_text: "Signed in" });
+
+test("a handoff brings the agents' window of the owner's browser forward until it is done", async () => {
+  const [tab, other] = [await openOwner(), await openOwner()];
+  expect(await windowOf(tab)).toMatchObject({ state: "minimized" });
+  const waiting = handsOver(tab);
+  expect(await becomes(tab, "normal")).toBe("normal");
+  const alongside = handsOver(other);
+  await repeatUntil(async () => (await windowOf(other)).shown === "visible" || undefined, {
+    delayMs: () => 20,
+    giveUp: (made) => made >= 250,
+  });
+  await signsIn(tab);
+  await waiting;
+  expect(await windowOf(other)).toEqual({ state: "normal", shown: "visible" });
+  await signsIn(other);
+  await alongside;
+  expect(await becomes(tab, "minimized")).toBe("minimized");
+});
+
+test("the window stays for an owner who needs longer, until the tab is closed", async () => {
+  const [tab, other] = [await openOwner(), await openOwner()];
+  const late = await mcp.call("handoff", {
+    tab,
+    message: "Enter the code.",
+    until_text: "Signed in",
+    timeout_ms: 5000,
+  });
+  expect(late.text).toContain("has not completed the step");
+  expect(await windowOf(tab)).toMatchObject({ state: "normal" });
+  await mcp.ok("tabs", { close: [tab] });
+  expect(await becomes(other, "minimized")).toBe("minimized");
+});
+
 test("agents' tabs keep running if the owner closes the browser", async () => {
   const tab = openedTab(await mcp.ok("navigate", { url: fixture.url + "/article" }));
   await (await mcp.deps.manager.ensureContext("owner")).close();

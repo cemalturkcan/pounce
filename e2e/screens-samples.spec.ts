@@ -283,6 +283,7 @@ const preparations = {
     await page.locator("#text").selectText();
     return { peer, change: { tab, hold } };
   },
+  "turp-shows.json": nothing,
   "turp-draw-html.json": nothing,
   "turp-draw-image.json": nothing,
   "turp-draw-report.json": nothing,

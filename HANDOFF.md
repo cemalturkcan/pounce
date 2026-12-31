@@ -21,8 +21,9 @@ The 28 tools of before are there with their names, and take what they took; `clo
 - `tabs` names the browser of each tab and both profiles.
 - The tabs of a session are closed when it ends or is lost. Without the socket a lost session still leaves them orphaned.
 - `pounce open` and links from other apps open in the owner's browser, in front of them, and are out of reach of the tools.
-- The windows of the agents are not on the desktop. Without a program at the socket `handoff` still notifies and waits, but
-  the owner cannot do the step in the page; what can be done elsewhere, such as an approval on a phone, works.
+- The windows of the agents are not on the desktop. `handoff` still notifies and waits, unless a program at the socket names the
+  session as one it shows, and brings the agents' window of the owner's browser forward for as long as it needs. In a tab of the
+  agents' browser the owner cannot do the step in the page; what can be done elsewhere, such as an approval on a phone, works.
 
 ## The switch
 

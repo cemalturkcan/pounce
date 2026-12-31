@@ -229,7 +229,10 @@ export class BrowserManager {
     let context: BrowserContext | undefined;
     try {
       context = await launchBrowser(life, this.screens !== undefined, () =>
-        Boolean(this.windowOpener?.actions.length || this.windowOpener?.scripts?.size),
+        Boolean(
+          this.windowOpener?.actions.some(({ tool }) => tool !== "handoff") ||
+          this.windowOpener?.scripts?.size,
+        ),
       );
       await this.prepare(context, life);
       life.context = context;
