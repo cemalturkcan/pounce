@@ -1,7 +1,6 @@
 import type { BrowserContext, CDPSession, Page, Request } from "playwright-core";
 import { z } from "zod";
-import { type Arriving, downloadFolder, saveArriving } from "../browser/downloads.ts";
-import type { Config } from "../config/config.ts";
+import type { Arriving } from "../browser/downloads.ts";
 import { ACTION_TIMEOUT_MS, type BrowserManager } from "../browser/manager.ts";
 import type { OwnerWindow } from "../browser/foreground.ts";
 import { ownerDisplays } from "../browser/launch.ts";
@@ -10,7 +9,6 @@ import { currentPage } from "./native-tabs.ts";
 import { eachFrameSession, pageSession } from "../browser/page-session.ts";
 import { repeatUntil, withDeadline, TIMED_OUT, withTimeout } from "../shared/async.ts";
 import { parseJson, parseJsonOrThrow } from "../shared/decode.ts";
-import { logEvent } from "../log/logger.ts";
 import { ScreenError, type Answer, type RequestOf, type ScreenContext } from "./request.ts";
 
 const chromeTab = z.object({
@@ -159,23 +157,11 @@ export async function openPersonalTab(context: BrowserContext) {
   return state.newTab();
 }
 
-export async function receivePersonal(
-  context: BrowserContext,
-  config: Config,
-  arriving: Arriving,
-  pages: string[],
-) {
+export async function followPersonal(context: BrowserContext, arriving: Arriving, pages: string[]) {
   const loading = contexts.get(context)?.loading;
   loading?.set(arriving, pages);
-  try {
-    await saveArriving(downloadFolder(config), arriving);
-  } catch (error) {
-    // SAFETY: only the code is read, and an error without one has undefined there
-    logEvent("personal_download_failed", { code: (error as NodeJS.ErrnoException).code }, "warn");
-  } finally {
-    loading?.delete(arriving);
-    await arriving.discard();
-  }
+  await arriving.file.catch(() => undefined);
+  loading?.delete(arriving);
 }
 
 export async function lendWindow(page: Page) {

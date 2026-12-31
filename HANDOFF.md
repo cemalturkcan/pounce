@@ -64,7 +64,8 @@ the service (`systemctl --user cat <unit>` shows all three), `REPO` a clone with
    - the owner takes that tab, clicks and gives it back;
    - `navigate` with `browser: "owner"` to a site they are signed in to shows them signed in, and the desktop stays as it was;
    - the owner downloads a file in a tab of their own, once with a click and once with a middle click on the link: both are in
-     their download folder with their real name;
+     their download folder with their real name, and Chrome's list (Ctrl+J) shows them with "Show in folder";
+   - Ctrl+S in a tab of their own opens Chrome's own window for saving;
    - the owner opens an incognito window (Ctrl+Shift+N) and closes it again: their browser stays, with all its tabs, and
      `pounce open <address>` still opens a tab in it;
    - `handoff` in a tab of the owner's browser, in a session no program shows, brings that tab forward with a notification and
@@ -96,7 +97,9 @@ skipped ones are cases that only the other engine has. Every sample of
 `WEB_AGENT_ENGINE=playwright bun run test:e2e` passed with 2232 tests, 45 skipped, and the measurements below were taken, before the last
 repairs (scripts and frames in the owner's browser, display cookies, hanging pages, early dialogs, copies, the owner's downloads,
 `handoff` by session, the end of the owner's browser); neither was repeated whole. The specs of downloads, of the owner's tabs and
-windows, of both browsers, of questions and of private tabs passed again with that engine, 282 tests, 3 skipped.
+windows, of both browsers, of questions and of private tabs passed again with that engine, 282 tests, 3 skipped. After downloads in the owner's
+browser were left to Chrome, the whole suite passed again in parts with the default engine; the download specs, `console` and
+`tools-site-logs` with `playwright` too.
 
 The specs of `main`, unchanged, against this code: 1376 pass and 191 fail, each through one of the differences listed above; the
 same specs in this branch are changed for exactly those. The switch and the way back were rehearsed with a stand-in service and
@@ -139,12 +142,22 @@ one case looked at, the capture inside a tab with cookies of its own did not sta
   reach closed shadow roots or SVG animations, and starts endless ones again after its picture, so nothing could be measured. The
   close picture is taken by the protocol too, because Playwright enlarges only with another `devicePixelRatio`.
 - **Recording** (`src/browser/recording.ts`) records a tab to mp4 through the system ffmpeg.
-- **Downloads** (`src/browser/downloads.ts`) are followed by the events of the browser, not of a page, because a tab that turns
-  into a download never becomes a page. The frame, its opener or the link that was pressed (`src/browser/target-families.ts`)
-  says whose they are. They go to the folder set in Chrome, those of agents to `agent` below it
-  (`src/browser/tab-watch.ts`), those of the owner's own tabs straight into it (`src/screens/owner-tabs.ts`). What the owner loads
-  in an incognito or guest window is left to Chrome. Chrome tells nobody of what an extension loads: in the agents' browser it
-  lies in `DATA/downloads` without its name, and the owner's browser runs no extensions. Names are claimed with an exclusive create and numbered like Chrome (`name (1).ext`).
+- **Downloads in the owner's browser** are Chrome's own: folder, name, list, pause, resume, "Save as". Pounce sets no download
+  behaviour on that browser and never holds, names, moves or deletes a file there. Any behaviour set on a context, `default` too,
+  takes the window away from Ctrl+S for as long as Chrome runs, so Playwright's own is kept off with its internal
+  `internal-browser-default` (`leavingDownloads` in `src/browser/launch.ts`), and the events are switched on through an empty context
+  that is dropped at once (`hearDownloads` in `src/browser/downloads.ts`); they then come for the whole browser. A download of an agent
+  is copied from where Chrome says it lies to `agent` below the download folder. Playwright knows nothing of these downloads, so
+  scripts get `download` events from `src/browser/script-download.ts`, without `delete`. Chrome sends no event for one that is resumed
+  after it broke: the file is there, but a session is not told. When pounce stops, it ends this Chrome with SIGTERM, because the
+  browser protocol would cancel what is on its way; when pounce is killed, Chrome cancels it by itself, and finished files stay.
+- **Downloads in the agents' browser** are caught in `DATA/downloads` and copied to `agent` below the download folder under their name,
+  claimed with an exclusive create, numbered like Chrome (`name (1).ext`) and cut to 255 bytes. What was caught goes at the end of
+  the browser, and only once it was saved; a file that cannot be saved is linked into `DATA/downloads/unsaved` and told from there.
+  A download that goes on after it broke is noticed by its file, as Chrome sends no event for it. Chrome also tells nobody of what
+  an extension loads: it lies in `DATA/downloads` without its name.
+- **Whose a download is** says its frame, the opener or the link that was pressed (`src/browser/target-families.ts`), not a page,
+  because a tab that turns into a download never becomes one. When that is not known, nobody is told.
 - **Scripts.** `run_script` runs each script, foreground or background, in its own worker thread (src/script/worker.ts); src/script/host.ts is the main-thread side and src/script/wire.ts the shared message and value encoding. Calls on browser objects block the worker on an `Atomics.wait` while the main thread runs them on the real Playwright object, so synchronous methods (locator chains, `url()`, `on()`) stay synchronous; a call that returns a promise answers with a pending id that is settled by a later message. Class instances come back as handles (released when the worker's proxy is collected, counted so a handle sent again in flight survives), plain data as structured-clone copies, and functions the script passes become callbacks the main thread invokes in the worker (functions given to `evaluate`, `$eval`, `addInitScript` and `waitForFunction` are sent as source). On timeout or cancel the host aborts the script's `signal`, waits up to 200 ms for its listeners, then terminates the worker and removes what the script registered.
 
 ## Deferred, with reasons

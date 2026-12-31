@@ -3,8 +3,8 @@ import { readdir, readlink } from "node:fs/promises";
 import path from "node:path";
 import type { BrowserContext, Page } from "playwright-core";
 import { inSequence, repeatUntil } from "../src/shared/async.ts";
-import { followDownloads } from "../src/browser/downloads.ts";
-import { AgentDisplay } from "../src/browser/foreground.ts";
+import { hearDownloads } from "../src/browser/downloads.ts";
+import { AgentDisplay, nextFrame } from "../src/browser/foreground.ts";
 import { startMcpHarness, type McpHarness } from "../tests/mcpHarness.ts";
 import { ownDesktop } from "./desktop.ts";
 import { connectPeer, type Peer, serveScreens } from "./screens-peer.ts";
@@ -142,6 +142,7 @@ const KINDS = {
     await page.evaluate(
       `addEventListener("click", () => documentPictureInPicture.requestWindow(), { once: true })`,
     );
+    await nextFrame(await context.newCDPSession(page));
     await Promise.all([context.waitForEvent("page"), page.mouse.click(200, 200)]);
   },
 };
@@ -227,7 +228,7 @@ test("what the owner loads in an incognito window stays with Chrome", () =>
   onDesktop(async (desk) => {
     const page = await fromCommandLine("--incognito")(desk);
     const session = await browserSession(desk.context);
-    await followDownloads(session, desk.harness.config);
+    await hearDownloads(session);
     const begun = new Promise((resolve) => session.on("Browser.downloadWillBegin", resolve));
     await load(page);
     await begun;

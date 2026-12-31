@@ -4,7 +4,7 @@ import { isIP } from "node:net";
 import type { Config } from "../config/config.ts";
 import { ToolError } from "../shared/errors.ts";
 import { BrowsingGroups } from "./browsing-groups.ts";
-import type { Arrivals } from "./downloads.ts";
+import type { Arrivals, CaughtFiles } from "./downloads.ts";
 import { ConsoleHookScript, consoleHookMode } from "./page-hooks.ts";
 import { isLocalNetworkHost, ProfileSettings } from "./profile-settings.ts";
 import type { Tab } from "./tab.ts";
@@ -27,6 +27,7 @@ export class BrowserLife {
   groups = new BrowsingGroups();
   families?: TargetFamilies<Tab>;
   arrivals?: Arrivals;
+  caught?: CaughtFiles;
   readonly otherProfileDir: string;
 
   constructor(name: BrowserName, config: Config) {

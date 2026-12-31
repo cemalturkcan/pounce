@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { Page } from "playwright-core";
-import { followDownloads } from "../src/browser/downloads.ts";
+import { hearDownloads } from "../src/browser/downloads.ts";
 import type { ServerMessage } from "../src/screens/messages.ts";
 import { inSequence, repeatUntil, withTimeout } from "../src/shared/async.ts";
 import { type McpHarness, startMcpHarness } from "../tests/mcpHarness.ts";
@@ -66,7 +66,7 @@ beforeAll(async () => {
   harness = await startMcpHarness({
     name: "download-ways",
     env: {
-      WEB_AGENT_DEFAULT_LAUNCH_ARGS: `--host-resolver-rules=MAP ${PUBLIC} 127.0.0.1:${site.port}, MAP ${OTHER_PUBLIC} 127.0.0.2:${site.port}`,
+      WEB_AGENT_DEFAULT_LAUNCH_ARGS: `--host-resolver-rules=MAP ${PUBLIC} 127.0.0.1:${site.port}, MAP ${OTHER_PUBLIC} 127.0.0.2:${site.port} --unsafely-treat-insecure-origin-as-secure=http://${PUBLIC},http://${OTHER_PUBLIC},http://127.0.0.2:${site.port}`,
     },
   });
   stop = await serveScreens(harness);
@@ -85,7 +85,9 @@ afterAll(async () => {
 
 const folder = () => path.join(harness.workDir, "Downloads");
 const filesOf = async (place: string) =>
-  (await readdir(place).catch(() => [])).filter((name) => name !== "agent").toSorted();
+  (await readdir(place).catch(() => []))
+    .filter((name) => name !== "agent" && !/^\.|\.crdownload$/.test(name))
+    .toSorted();
 
 async function personalPage() {
   const { manager } = harness.deps;
@@ -188,7 +190,7 @@ test("a download the owner cancels leaves no file", async () => {
   if (!session) throw new Error("No browser");
   const begun = Promise.withResolvers<string>();
   const ended = Promise.withResolvers<string>();
-  await followDownloads(session, harness.config);
+  await hearDownloads(session);
   session.on("Browser.downloadWillBegin", ({ guid }) => begun.resolve(guid));
   session.on("Browser.downloadProgress", ({ state }) => {
     if (state !== "inProgress") ended.resolve(state);

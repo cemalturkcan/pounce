@@ -29,8 +29,8 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Install pdftotext and ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends poppler-utils ffmpeg
+      - name: Install pdftotext, ffmpeg and xdotool
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends poppler-utils ffmpeg xdotool
 
       - name: Check Google Chrome
         run: google-chrome --version
@@ -59,8 +59,8 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Install pdftotext and ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends poppler-utils ffmpeg
+      - name: Install pdftotext, ffmpeg and xdotool
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends poppler-utils ffmpeg xdotool
 
       - name: Check Google Chrome
         run: google-chrome --version

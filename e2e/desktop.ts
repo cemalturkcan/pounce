@@ -28,3 +28,18 @@ export async function ownDesktop() {
     },
   };
 }
+
+async function said(...command: string[]) {
+  const child = Bun.spawn(command, { env: process.env, stdout: "pipe", stderr: "ignore" });
+  return (await new Response(child.stdout).text()).trim();
+}
+
+export async function windowNames() {
+  const ids = await said("xdotool", "search", "--onlyvisible", "--name", ".");
+  return Promise.all(
+    ids
+      .split("\n")
+      .filter(Boolean)
+      .map((id) => said("xdotool", "getwindowname", id)),
+  );
+}

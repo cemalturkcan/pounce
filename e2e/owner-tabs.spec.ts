@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { hearDownloads } from "../src/browser/downloads.ts";
 import { inSequence } from "../src/shared/async.ts";
 import { useMcpHarness } from "../tests/mcpHarness.ts";
 import { connectPeer, serveScreens, type Peer } from "./screens-peer.ts";
@@ -296,17 +297,21 @@ test("a background tab with a running download stays", async () => {
   const page = await open("downloading");
   const guard = await open("other");
   try {
-    const [download] = await Promise.all([
-      page.waitForEvent("download"),
-      page.evaluate(() => {
-        const link = document.createElement("a");
-        link.href = "/download";
-        link.download = "draft.txt";
-        link.click();
-      }),
-    ]);
+    const session = await page.context().browser()?.newBrowserCDPSession();
+    if (!session) throw new Error("No browser");
+    await hearDownloads(session);
+    const begun = new Promise<string>((resolve) =>
+      session.on("Browser.downloadWillBegin", ({ guid }) => resolve(guid)),
+    );
+    await page.evaluate(() => {
+      const link = document.createElement("a");
+      link.href = "/download";
+      link.download = "draft.txt";
+      link.click();
+    });
+    const guid = await begun;
     expect((await close(await listed("downloading"))).stayed).toBe("transfer");
-    await download.cancel();
+    await session.send("Browser.cancelDownload", { guid });
   } finally {
     await page.close();
     await guard.close();

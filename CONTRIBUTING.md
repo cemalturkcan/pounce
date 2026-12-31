@@ -2,7 +2,7 @@
 
 ## Setup
 
-You need Bun 1.4.5 or newer, Google Chrome, `Xvfb` for the cases with a window, `pdftotext` (poppler-utils) for the PDF
+You need Bun 1.4.5 or newer, Google Chrome, `Xvfb` and `xdotool` for the cases with a window, `pdftotext` (poppler-utils) for the PDF
 cases, `ffmpeg` for the recording and live picture cases and PipeWire for the sound cases.
 
 ```sh

@@ -17,7 +17,7 @@ import type { ProfileSettings } from "./profile-settings.ts";
 import { logEvent } from "../log/logger.ts";
 import { ignoreRequest } from "./network.ts";
 import { eachFrameSession } from "./page-session.ts";
-import { type Arriving, downloadFolder, reserveDownload, saveArriving } from "./downloads.ts";
+import { type Arriving, downloadFolder, reserveDownload } from "./downloads.ts";
 import { consoleHookMode, openErrorChannel } from "./page-hooks.ts";
 import { answerForScript, answerLookOnly, dialogClosed, holdDialog } from "./dialogs.ts";
 import {
@@ -93,13 +93,14 @@ export function isUserDownload(tab: Pick<Tab, "owner" | "actions" | "scripts" | 
 export const agentFolder = async (config: Config) =>
   path.join(await downloadFolder(config), "agent");
 
-const folderFor = (config: Config, tab: Tab) =>
+export const folderFor = (config: Config, tab: Tab) =>
   isUserDownload(tab) ? downloadFolder(config) : agentFolder(config);
 
 export async function receiveDownload(
   tab: Tab,
   arriving: Arriving,
-  { config, downloading }: Pick<TabHost, "config" | "downloading">,
+  save: () => Promise<string>,
+  downloading: TabHost["downloading"],
 ) {
   tab.committingDocument = undefined;
   const { name } = arriving;
@@ -108,7 +109,7 @@ export async function receiveDownload(
     await arriving.cancel();
     return;
   }
-  const saving = saveArriving(folderFor(config, tab), arriving);
+  const saving = save();
   pushBounded(tab.downloads, { at: arriving.at, name, saving }, 10);
   downloading(tab, arriving, saving);
   await saving.then(

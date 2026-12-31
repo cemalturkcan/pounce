@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -87,6 +87,20 @@ export type McpHarness = {
   close: () => Promise<void>;
 };
 
+type DownloadPreferences = { default_directory: string; prompt_for_download?: boolean };
+
+export const setDownloadPreferences = (
+  { profileDir, agentsProfileDir }: Config,
+  download: DownloadPreferences,
+) =>
+  Promise.all(
+    [profileDir, agentsProfileDir].map(async (profile) => {
+      const folder = path.join(profile, "Default");
+      await mkdir(folder, { recursive: true });
+      await writeFile(path.join(folder, "Preferences"), JSON.stringify({ download }));
+    }),
+  );
+
 export async function startMcpHarness(setup: HarnessSetup): Promise<McpHarness> {
   const workDir = await mkdtemp(path.join(tmpdir(), `web-agent-${setup.name}-`));
   const config = loadConfig({
@@ -97,6 +111,7 @@ export async function startMcpHarness(setup: HarnessSetup): Promise<McpHarness> 
     WEB_AGENT_ENGINE: process.env.WEB_AGENT_ENGINE,
     ...setup.env,
   });
+  await setDownloadPreferences(config, { default_directory: path.join(workDir, "Downloads") });
   await setup.prepare?.(config);
   const deps = createDeps(
     config,

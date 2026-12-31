@@ -1,18 +1,21 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { CDPSession } from "playwright-core";
+import { repeatUntil } from "../shared/async.ts";
 import type { ServerMessage } from "../screens/messages.ts";
 import type { Tab } from "./tab.ts";
 import {
+  type Arriving,
   arrivingDownloads,
   Arrivals,
+  CaughtFiles,
+  copyForAgent,
   downloadFolder,
   Downloads,
   reserveDownload,
-  saveArriving,
 } from "./downloads.ts";
 
 let home = "";
@@ -93,11 +96,30 @@ test("a suggested name with folders in it stays inside the download folder", asy
   expect(await reserveDownload(folder, "../../etc/passwd")).toBe(path.join(folder, "passwd"));
 });
 
+test("a name longer than the file system takes is cut between its letters and keeps its ending", async () => {
+  const folder = path.join(home, "Downloads");
+  const name = `${"ş".repeat(150)}.pdf`;
+  const first = await reserveDownload(folder, name);
+  const second = await reserveDownload(folder, name);
+  expect([first, second].map((file) => path.basename(file))).toEqual([
+    `${"ş".repeat(125)}.pdf`,
+    `${"ş".repeat(123)} (1).pdf`,
+  ]);
+});
+
+test("a name that is one long ending is cut too", async () => {
+  const target = await reserveDownload(path.join(home, "Downloads"), `.a.${"b".repeat(300)}`);
+  expect(path.basename(target)).toBe(`.a.${"b".repeat(252)}`);
+});
+
 type Told = Extract<ServerMessage, { kind: "download" }>;
 
 const NAME = "report.csv";
+const inbox = () => path.join(home, "Downloads");
 
-function browserWith(tab: () => Promise<Tab>) {
+type Save = (arriving: Arriving) => Promise<string>;
+
+function browserWith(tab: () => Promise<Tab>, save?: Save) {
   // SAFETY: the arrivals only listen to the session and send it a cancel
   const session = Object.assign(new EventEmitter(), {
     send: async (method: string, { guid }: { guid: string }) => void asked.push([method, guid]),
@@ -106,9 +128,11 @@ function browserWith(tab: () => Promise<Tab>) {
   const told: Told[] = [];
   const downloads = new Downloads((message) => told.push(message));
   const folder = arrivingDownloads({ dataDir: home });
-  const arrivals = new Arrivals(session, { dataDir: home }, async (arriving) => {
+  const caught = new CaughtFiles({ dataDir: home });
+  const saveCaught: Save = (arriving) => caught.save(Promise.resolve(inbox()), arriving);
+  const arrivals = new Arrivals(session, async (arriving) => {
     const from = await tab();
-    const saving = saveArriving(Promise.resolve(path.join(home, "Downloads")), arriving);
+    const saving = (save ?? saveCaught)(arriving);
     downloads.begin(from, arriving, saving);
     await saving.catch(() => undefined);
   });
@@ -128,7 +152,27 @@ function browserWith(tab: () => Promise<Tab>) {
       await writeFile(path.join(folder, guid), guid);
     },
     moves: (guid: string, receivedBytes: number, totalBytes: number, state = "inProgress") =>
-      session.emit("Browser.downloadProgress", { guid, receivedBytes, totalBytes, state }),
+      session.emit("Browser.downloadProgress", {
+        guid,
+        receivedBytes,
+        totalBytes,
+        state,
+        filePath: state === "completed" ? path.join(folder, guid) : undefined,
+      }),
+    follow: () => caught.follow((whole) => arrivals.resumed(whole)),
+    async goesOn(guid: string) {
+      await rename(path.join(folder, guid), path.join(folder, `${guid}.crdownload`));
+      await rename(path.join(folder, `${guid}.crdownload`), path.join(folder, guid));
+      await repeatUntil(async () => downloads.list().length > 1 || undefined, {
+        delayMs: () => 10,
+        giveUp: (made) => made >= 200,
+      });
+    },
+    async settled() {
+      await Promise.all(arrivals.saving);
+      await Promise.all(downloads.list().map(({ download }) => downloads.get(download)?.settled));
+    },
+    end: () => arrivals.end().then(() => caught.clear()),
     raw: () => readdir(folder),
   };
 }
@@ -185,10 +229,69 @@ test("a download that runs when its browser ends is broken", async () => {
   expect(downloads.list()).toMatchObject([{ state: "broken", path: null }]);
 });
 
-test("the end of a browser leaves none of its unnamed files", async () => {
-  const { arrivals, begins, moves, raw } = browserWith(async () => tabOf("t1"));
+test("the end of the agents' browser leaves none of the files that were saved", async () => {
+  const { begins, moves, end, raw } = browserWith(async () => tabOf("t1"));
   await begins("whole");
   moves("whole", 5, 5, "completed");
-  await arrivals.end();
+  await end();
   expect(await raw()).toEqual([]);
+});
+
+test("a download that goes on after it broke is saved and told as a new one", async () => {
+  const { downloads, begins, moves, follow, goesOn, settled } = browserWith(async () =>
+    tabOf("t1"),
+  );
+  await begins("resumed");
+  moves("resumed", 2, 7, "canceled");
+  follow();
+  await goesOn("resumed");
+  await settled();
+  expect(downloads.list()).toMatchObject([
+    { state: "broken", path: null },
+    { state: "complete", path: path.join(inbox(), NAME) },
+  ]);
+});
+
+test("a file that cannot be saved is kept under its name past the end of the browser", async () => {
+  await writeFile(inbox(), "not a folder");
+  const { downloads, begins, moves, settled, end } = browserWith(async () => tabOf("t1"));
+  await begins("whole");
+  moves("whole", 5, 5, "completed");
+  await settled();
+  await end();
+  const kept = path.join(arrivingDownloads({ dataDir: home }), "unsaved", NAME);
+  expect(downloads.list()).toMatchObject([{ state: "complete", path: kept }]);
+  expect(await readFile(kept, "utf8")).toBe("whole");
+});
+
+test("a copy for the agents leaves the file where Chrome put it", async () => {
+  const agent = path.join(inbox(), "agent");
+  const { begins, moves, settled, end, raw, downloads } = browserWith(
+    async () => tabOf("t1"),
+    (arriving) => copyForAgent(Promise.resolve(agent), arriving),
+  );
+  await begins("whole");
+  moves("whole", 5, 5, "completed");
+  await settled();
+  await end();
+  expect(downloads.list()).toMatchObject([{ path: path.join(agent, NAME) }]);
+  expect(await raw()).toEqual(["whole"]);
+});
+
+test("a copy that cannot be made names the file Chrome saved", async () => {
+  await writeFile(inbox(), "not a folder");
+  const failed = Promise.withResolvers<string>();
+  const { begins, moves } = browserWith(
+    async () => tabOf("t1"),
+    (arriving) => {
+      const copy = copyForAgent(Promise.resolve(inbox()), arriving);
+      copy.catch(({ message }: Error) => failed.resolve(message));
+      return copy;
+    },
+  );
+  await begins("whole");
+  moves("whole", 5, 5, "completed");
+  expect(await failed.promise).toEndWith(
+    `Chrome saved it to ${path.join(arrivingDownloads({ dataDir: home }), "whole")}`,
+  );
 });

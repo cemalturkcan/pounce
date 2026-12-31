@@ -1,5 +1,5 @@
 import {
-  receivePersonal,
+  followPersonal,
   watchPersonalTabs,
   openAccountTab,
   openPersonalTab,
@@ -48,7 +48,15 @@ import { launchBrowser, skipInjectRoute } from "./launch.ts";
 import { type BrowserName, BrowserLife, protectAccountTab, stopPopupDocument } from "./browsers.ts";
 import { CookieSets, guardSharedCookies, type TabPlace } from "./clean-tabs.ts";
 import { answerWithoutTab } from "./dialogs.ts";
-import { Arrivals, type Arriving, followDownloads, saveArriving } from "./downloads.ts";
+import {
+  Arrivals,
+  type Arriving,
+  CaughtFiles,
+  copyForAgent,
+  followDownloads,
+  hearDownloads,
+} from "./downloads.ts";
+import { tellScripts } from "./script-download.ts";
 import { TargetFamilies } from "./target-families.ts";
 import { belongsElsewhere, nextFrame, ownerWindow, RenderKeeper } from "./foreground.ts";
 import { installPasskeyHook, PASSKEY_KEY } from "./page-hooks.ts";
@@ -68,6 +76,7 @@ import {
 import { describeMissingTab, TabCounter, TabHistory } from "./tab-ids.ts";
 import {
   agentFolder,
+  folderFor,
   receiveDownload,
   reserveFor,
   tellSaved,
@@ -289,9 +298,9 @@ export class BrowserManager {
     await life.consoleHook.apply(context, await consoleCaptureSites(config.sitesDir));
     await context.addInitScript(installPasskeyHook, PASSKEY_KEY);
     await life.profile.apply(context, id);
+    if (life.name === "owner") return;
     const browser = context.browser();
     if (browser) await followDownloads(await this.browserCDPSession(browser), config, id);
-    if (life.name === "owner") return;
     context.on("page", (page) => this.adopt(page, life));
     watchDialogs(
       context,
@@ -313,14 +322,17 @@ export class BrowserManager {
         life.name === "owner" ? defaultBrowserContextId : undefined,
       );
       life.families = families;
-      life.arrivals = new Arrivals(session, life.config, async (arriving, { frameId, url }) => {
+      const caught = life.name === "agents" ? new CaughtFiles(life.config) : undefined;
+      life.caught = caught;
+      life.arrivals = new Arrivals(session, async (arriving, { frameId, url }) => {
         const { agent, foreign, pages } = await families.origin(frameId, url);
-        if (agent) await this.receiveFor(agent, arriving, life);
-        else if (foreign) return;
-        else if (life.name === "owner")
-          await receivePersonal(context, life.config, arriving, pages);
-        else await saveArriving(agentFolder(life.config), arriving);
+        if (foreign) return;
+        if (agent) await this.receiveFor(agent, arriving, life, url);
+        else if (caught) await caught.save(agentFolder(life.config), arriving);
+        else await followPersonal(context, arriving, pages);
       });
+      if (caught) caught.follow((whole) => life.arrivals?.resumed(whole));
+      else await hearDownloads(session);
     }
     await this.equip(context, life);
     if (life.name === "owner") {
@@ -363,15 +375,20 @@ export class BrowserManager {
     );
   }
 
-  private receiveFor(tab: Tab, arriving: Arriving, { config }: BrowserLife) {
+  private receiveFor(tab: Tab, arriving: Arriving, { caught, config }: BrowserLife, url: string) {
     arriving.contextId = this.cookies.idOf(tab.page.context());
-    return receiveDownload(tab, arriving, { ...this.host, config });
+    const save = () => {
+      if (caught) return caught.save(folderFor(config, tab), arriving);
+      const copy = copyForAgent(agentFolder(config), arriving);
+      tellScripts(tab.page, { arriving, copy, url });
+      return copy;
+    };
+    return receiveDownload(tab, arriving, save, this.host.downloading);
   }
 
   private async endWithoutWindows(context: BrowserContext, life: BrowserLife) {
     if (!life.ending && (await this.hasNoWindows(context, life)))
-      life.ending ??= context
-        .close()
+      life.ending ??= this.leave(context, life)
         .catch(() => undefined)
         .finally(() => {
           life.ending = undefined;
@@ -448,7 +465,7 @@ export class BrowserManager {
         { browser: life.name, reason: "unexpected", tabs: this.tabs.size },
         "warn",
       );
-    void life.arrivals?.end();
+    void life.arrivals?.end().then(() => life.caught?.clear());
     life.context = undefined;
     life.starting = undefined;
     life.windowId = undefined;
@@ -1202,6 +1219,18 @@ export class BrowserManager {
     );
   }
 
+  private async leave(context: BrowserContext, { name }: BrowserLife) {
+    const browser = context.browser();
+    if (name === "agents" || !browser) return context.close();
+    const closed = new Promise((resolve) => void context.once("close", resolve));
+    const session = await this.browserCDPSession(browser);
+    const { processInfo } = await session.send("SystemInfo.getProcessInfo");
+    const chrome = processInfo.find(({ type }) => type === "browser");
+    if (!chrome) throw new Error("Chrome did not name its process.");
+    process.kill(chrome.id, "SIGTERM");
+    await closed;
+  }
+
   async shutdown() {
     this.shuttingDown = true;
     this.history.flush();
@@ -1210,7 +1239,7 @@ export class BrowserManager {
         if (!life.starting) return;
         await withDeadline(
           life.starting
-            .then((context) => context.close())
+            .then((context) => this.leave(context, life))
             .then(() => life.arrivals?.end())
             .catch(() => undefined),
           SHUTDOWN_TIMEOUT_MS,

@@ -46,6 +46,29 @@ async function loadEngine(engine: Config["engine"]) {
   return playwright.chromium;
 }
 
+type LaunchParameters = NonNullable<Parameters<BrowserType["launchPersistentContext"]>[1]>;
+type ChannelParameters = Omit<LaunchParameters, "acceptDownloads"> & {
+  acceptDownloads: "internal-browser-default";
+};
+type LaunchChannel = {
+  launchPersistentContext(params: ChannelParameters, timeout: number): Promise<BrowserContext>;
+};
+
+export function leavingDownloads(chromium: BrowserType): BrowserType {
+  // SAFETY: Playwright's client offers downloads as accepted or denied only, while its server also knows to leave them to the browser. Any behaviour set on the owner's context, "default" too, takes the window away from Chrome's own "Save page as", so none may be set there.
+  const { _channel: channel } = chromium as BrowserType & { _channel: LaunchChannel };
+  const launching: LaunchChannel = Object.create(channel, {
+    launchPersistentContext: {
+      value: (params: LaunchParameters, timeout: number) =>
+        channel.launchPersistentContext(
+          { ...params, acceptDownloads: "internal-browser-default" },
+          timeout,
+        ),
+    },
+  });
+  return Object.create(chromium, { _channel: { value: launching } });
+}
+
 export function skipInjectRoute(context: BrowserContext) {
   // SAFETY: patchright installs a catch-all context route for init scripts that disables the HTTP cache and holds every document of every tab until its whole body has arrived, while the scripts are already registered over CDP when each page attaches; marking the route as installed keeps it off.
   Object.assign(context, { routeInjecting: true });
@@ -182,7 +205,9 @@ async function virtualDisplay(folder: string) {
 }
 
 async function agentsOptions(config: Config, screens: boolean) {
-  const options = launchOptions(config);
+  const downloadsPath = arrivingDownloads(config);
+  await mkdir(downloadsPath, { recursive: true });
+  const options = { ...launchOptions(config), downloadsPath };
   options.ignoreDefaultArgs.push("--disable-extensions", "--mute-audio");
   options.args.push(
     "--disable-audio-output",
@@ -258,12 +283,11 @@ export const agentDisplays = new WeakMap<Browser, AgentScreen>();
 export async function launchBrowser(life: BrowserLife, screens: boolean, acting: () => boolean) {
   const { config, name, otherProfileDir } = life;
   await mkdir(config.profileDir, { recursive: true });
-  const downloadsPath = arrivingDownloads(config);
-  await mkdir(downloadsPath, { recursive: true });
   const profile = await realpath(config.profileDir);
   if (profile === (await realpath(otherProfileDir).catch(() => undefined)))
     throw new ToolError("The two browsers need different profiles.");
-  const chromium = await loadChromium(config.engine);
+  const engine = await loadChromium(config.engine);
+  const chromium = name === "owner" ? leavingDownloads(engine) : engine;
   const lock = await clearStaleProfileLock(config.profileDir);
   if (lock === "cleared")
     logEvent("profile_lock_cleared", { profileDir: config.profileDir }, "warn");
@@ -276,7 +300,6 @@ export async function launchBrowser(life: BrowserLife, screens: boolean, acting:
   try {
     const context = await chromium.launchPersistentContext(config.profileDir, {
       ...options,
-      downloadsPath,
       env,
     });
     if (screen) context.once("close", screen.stop);

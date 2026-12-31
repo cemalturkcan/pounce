@@ -406,12 +406,20 @@ tab that cannot be closed stays shut.
 - One that is on its way when its tab closes is `broken`, without a file.
 - **Filled:** The tab of a `download` is the one whose page or frame began it. When a link, a click with ctrl or shift or a
   middle click opens another tab for it, it is the tab the link was in. The file gets its name when it is complete; until then
-  nothing stands in the folder.
+  nothing stands in the folder of `path`.
+- **Filled:** In the owner's browser Chrome saves by itself, for agents too: `path` is a copy in the `agent` folder, to move away
+  like any other, and the file Chrome saved stays with the owner. Neither `collect_download` nor anything else here removes that one.
+  Chrome can ask the owner first where to save or whether to keep a file; until they answer the download is `running`. When no copy
+  can be made it is `broken`, and the agent is told where Chrome put the file.
+- **Filled:** In the agents' browser a file that cannot be saved to its folder is kept in `downloads/unsaved` of the data folder and
+  told as `complete` with that `path`. One that was `broken` and goes on later is a new `download`. In the owner's browser Chrome
+  says nothing of a download that goes on after it broke; the file is there, and nobody is told.
+- **Filled:** When it cannot be told which tab began a download, as with a frame that is gone at once, nobody is told.
 - **Filled:** `collect_download` leaves a complete file where it lies. The agents hear of a file that came while the owner had
   the tab when it is given back, if the file is still there.
 - **Filled:** A `complete` one that nobody collected is told on after its Chrome has ended. When pounce itself ends it is told
-  no more, but its file stays at its `path`. What the owner downloads in a tab of their own is no `download` here; it goes to
-  their download folder.
+  no more, but its file stays at its `path`. What the owner downloads in a tab of their own is no `download` here;
+  pounce does not touch it.
 
 ## A copy as a picture
 

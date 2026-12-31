@@ -1,4 +1,5 @@
-import { access, copyFile, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, link, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { type FSWatcher, watch } from "node:fs";
 import path from "node:path";
 import type { CDPSession } from "playwright-core";
 import { z } from "zod";
@@ -38,10 +39,18 @@ export async function downloadFolder(folders: DownloadFolders) {
   );
 }
 
+const NAME_BYTES = 255;
+
+const cut = (text: string, bytes: number) =>
+  new TextDecoder().decode(Buffer.from(text).subarray(0, bytes), { stream: true });
+
 function numberedName(name: string, index: number) {
-  if (index === 0) return name;
-  const extension = path.extname(name);
-  return `${name.slice(0, name.length - extension.length)} (${index})${extension}`;
+  const number = index === 0 ? "" : ` (${index})`;
+  const found = path.extname(name);
+  const extension = Buffer.byteLength(number + found) < NAME_BYTES ? found : "";
+  const ending = number + extension;
+  const stem = name.slice(0, name.length - extension.length);
+  return cut(stem, NAME_BYTES - Buffer.byteLength(ending)) + ending;
 }
 
 function plainName(suggested: string) {
@@ -49,21 +58,30 @@ function plainName(suggested: string) {
   return name === "" || name === "." || name === ".." ? "download" : name;
 }
 
-async function claimFree(folder: string, name: string, index: number): Promise<string> {
+type Claim = (target: string) => Promise<void>;
+
+const claimEmpty: Claim = (target) => writeFile(target, "", { flag: "wx" });
+
+async function claimFree(
+  folder: string,
+  name: string,
+  claim: Claim,
+  index: number,
+): Promise<string> {
   const target = path.join(folder, numberedName(name, index));
-  const claimed = await writeFile(target, "", { flag: "wx" }).then(
+  const claimed = await claim(target).then(
     () => true,
     (error: NodeJS.ErrnoException) => {
       if (error.code === "EEXIST") return false;
       throw error;
     },
   );
-  return claimed ? target : claimFree(folder, name, index + 1);
+  return claimed ? target : claimFree(folder, name, claim, index + 1);
 }
 
-export async function reserveDownload(folder: string, suggested: string) {
+export async function reserveDownload(folder: string, suggested: string, claim = claimEmpty) {
   await mkdir(folder, { recursive: true });
-  return claimFree(folder, plainName(suggested), 0);
+  return claimFree(folder, plainName(suggested), claim, 0);
 }
 
 export const arrivingDownloads = ({ dataDir }: Pick<Config, "dataDir">) =>
@@ -93,39 +111,50 @@ export async function followDownloads(
   });
 }
 
-type Progress = { receivedBytes: number; totalBytes: number; state: string };
+export async function hearDownloads(session: CDPSession) {
+  const { browserContextId } = await session.send("Target.createBrowserContext");
+  await session.send("Browser.setDownloadBehavior", {
+    behavior: "default",
+    browserContextId,
+    eventsEnabled: true,
+  });
+  await session.send("Target.disposeBrowserContext", { browserContextId });
+}
+
+type Progress = { receivedBytes: number; totalBytes: number; state: string; filePath?: string };
 
 export class Arriving {
   readonly at = Date.now();
+  readonly guid: string;
   readonly name: string;
   readonly file: Promise<string>;
   contextId?: string;
   received = 0;
   size: number | null = null;
+  failed = false;
   progressed?: () => void;
   private readonly session: CDPSession;
-  private readonly guid: string;
-  private readonly raw: string;
   private readonly ended = Promise.withResolvers<string>();
 
-  constructor(session: CDPSession, folder: string, guid: string, name: string) {
+  constructor(session: CDPSession, guid: string, name: string) {
     this.session = session;
     this.guid = guid;
     this.name = name;
-    this.raw = path.join(folder, guid);
     this.file = this.ended.promise;
     this.file.catch(() => undefined);
   }
 
-  advance({ receivedBytes, totalBytes, state }: Progress) {
+  advance({ receivedBytes, totalBytes, state, filePath }: Progress) {
     this.received = receivedBytes;
     this.size = totalBytes || null;
     this.progressed?.();
-    if (state === "completed") this.ended.resolve(this.raw);
-    else if (state === "canceled") this.fail("canceled");
+    if (state === "completed" && filePath) this.ended.resolve(filePath);
+    else if (state !== "inProgress")
+      this.fail(state === "canceled" ? state : "Chrome named no file");
   }
 
   fail(reason: string) {
+    this.failed = true;
     this.ended.reject(new Error(reason));
   }
 
@@ -134,15 +163,10 @@ export class Arriving {
       .send("Browser.cancelDownload", { guid: this.guid, browserContextId: this.contextId })
       .catch(() => undefined);
   }
-
-  async discard() {
-    await rm(this.raw, { force: true });
-  }
 }
 
 export async function saveArriving(folder: Promise<string>, arriving: Arriving) {
   const [place, raw] = await Promise.all([folder, arriving.file]);
-  await access(raw);
   const target = await reserveDownload(place, arriving.name);
   try {
     await copyFile(raw, target);
@@ -153,31 +177,104 @@ export async function saveArriving(folder: Promise<string>, arriving: Arriving) 
   return target;
 }
 
-type Begun = { frameId: string; url: string };
+export async function copyForAgent(folder: Promise<string>, arriving: Arriving) {
+  const file = await arriving.file;
+  return saveArriving(folder, arriving).catch(({ message }: Error) => {
+    throw new Error(`no copy for the agents (${message}); Chrome saved it to ${file}`);
+  });
+}
+
+type WholeFile = { guid: string; file: string; size: number };
+
+export class CaughtFiles {
+  private readonly folder: string;
+  private readonly saved = new Set<string>();
+  private watcher?: FSWatcher;
+
+  constructor(config: Pick<Config, "dataDir">) {
+    this.folder = arrivingDownloads(config);
+  }
+
+  follow(whole: (found: WholeFile) => void) {
+    this.watcher = watch(this.folder, (_event, guid) => {
+      if (!guid) return;
+      const file = path.join(this.folder, guid);
+      void stat(file).then(
+        (found) => found.isFile() && whole({ guid, file, size: found.size }),
+        () => undefined,
+      );
+    });
+    this.watcher.on("error", ({ message }) =>
+      logEvent("download_watch_failed", { error: message }, "warn"),
+    );
+  }
+
+  async save(folder: Promise<string>, arriving: Arriving) {
+    const target = await saveArriving(folder, arriving).catch((error: NodeJS.ErrnoException) =>
+      this.keep(arriving, error),
+    );
+    this.saved.add(arriving.guid);
+    return target;
+  }
+
+  async clear() {
+    this.watcher?.close();
+    const saved = [...this.saved];
+    this.saved.clear();
+    await Promise.all(saved.map((guid) => rm(path.join(this.folder, guid), { force: true })));
+  }
+
+  private async keep(arriving: Arriving, error: NodeJS.ErrnoException) {
+    const raw = await arriving.file;
+    const kept = await reserveDownload(path.join(this.folder, "unsaved"), arriving.name, (target) =>
+      link(raw, target),
+    ).catch(() => {
+      throw error;
+    });
+    logEvent("download_kept_apart", { code: error.code }, "warn");
+    return kept;
+  }
+}
+
+type Begun = { guid: string; suggestedFilename: string; frameId: string; url: string };
 
 export class Arrivals {
   readonly saving = new Set<Promise<void | boolean>>();
-  private readonly arriving = new Map<string, Arriving>();
+  private readonly loads = new Map<string, { begun: Begun; arriving: Arriving }>();
+  private readonly session: CDPSession;
+  private readonly receive: (arriving: Arriving, begun: Begun) => Promise<void>;
   private ending?: Promise<void>;
 
-  constructor(
-    session: CDPSession,
-    config: Pick<Config, "dataDir">,
-    receive: (arriving: Arriving, begun: Begun) => Promise<void>,
-  ) {
-    session.on("Browser.downloadWillBegin", ({ guid, suggestedFilename, frameId, url }) => {
-      if (this.arriving.has(guid)) return;
-      const folder = arrivingDownloads(config);
-      const arriving = new Arriving(session, folder, guid, suggestedFilename);
-      this.arriving.set(guid, arriving);
-      const saving = receive(arriving, { frameId, url })
-        .catch(({ code }: NodeJS.ErrnoException) => logEvent("download_failed", { code }, "warn"))
-        .finally(() => this.saving.delete(saving));
-      this.saving.add(saving);
+  constructor(session: CDPSession, receive: (arriving: Arriving, begun: Begun) => Promise<void>) {
+    this.session = session;
+    this.receive = receive;
+    session.on("Browser.downloadWillBegin", (begun) => {
+      if (!this.loads.has(begun.guid)) this.begin(begun);
     });
     session.on("Browser.downloadProgress", (progress) =>
-      this.arriving.get(progress.guid)?.advance(progress),
+      this.loads.get(progress.guid)?.arriving.advance(progress),
     );
+  }
+
+  resumed({ guid, file, size }: WholeFile) {
+    const load = this.loads.get(guid);
+    if (!load?.arriving.failed) return;
+    this.begin(load.begun).advance({
+      receivedBytes: size,
+      totalBytes: size,
+      state: "completed",
+      filePath: file,
+    });
+  }
+
+  private begin(begun: Begun) {
+    const arriving = new Arriving(this.session, begun.guid, begun.suggestedFilename);
+    this.loads.set(begun.guid, { begun, arriving });
+    const saving = this.receive(arriving, begun)
+      .catch(({ code }: NodeJS.ErrnoException) => logEvent("download_failed", { code }, "warn"))
+      .finally(() => this.saving.delete(saving));
+    this.saving.add(saving);
+    return arriving;
   }
 
   end() {
@@ -185,10 +282,9 @@ export class Arrivals {
   }
 
   private async finish() {
-    for (const arriving of this.arriving.values()) arriving.fail("the browser ended");
+    for (const { arriving } of this.loads.values()) arriving.fail("the browser ended");
+    this.loads.clear();
     await Promise.all(this.saving);
-    await Promise.all([...this.arriving.values()].map((arriving) => arriving.discard()));
-    this.arriving.clear();
   }
 }
 

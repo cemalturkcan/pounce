@@ -1,10 +1,10 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { Page } from "playwright-core";
 import type { Config } from "../src/config/config.ts";
 import { inSequence, repeatUntil } from "../src/shared/async.ts";
-import { useMcpHarness } from "../tests/mcpHarness.ts";
+import { setDownloadPreferences, useMcpHarness } from "../tests/mcpHarness.ts";
 import { type Fixture, startFixture } from "./fixture.ts";
 import { connectPeer, serveScreens } from "./screens-peer.ts";
 import { openedTab } from "./tools-harness.ts";
@@ -16,15 +16,7 @@ const chosenFolder = (config: Config) => path.join(config.dataDir, "chosen-downl
 const mcp = useMcpHarness({
   name: "downloads",
   prepare: async (config) => {
-    await Promise.all(
-      [config.profileDir, config.agentsProfileDir].map(async (profile) => {
-        await mkdir(path.join(profile, "Default"), { recursive: true });
-        await writeFile(
-          path.join(profile, "Default", "Preferences"),
-          JSON.stringify({ download: { default_directory: chosenFolder(config) } }),
-        );
-      }),
-    );
+    await setDownloadPreferences(config, { default_directory: chosenFolder(config) });
   },
 });
 let fixture: Fixture | undefined;
@@ -71,7 +63,10 @@ async function arriving<T>(work: () => Promise<T>) {
   const before = new Set(await filesOf(folder));
   await work();
   const name = await repeatUntil(
-    async () => (await filesOf(folder)).find((file) => file !== "agent" && !before.has(file)),
+    async () =>
+      (await filesOf(folder)).find(
+        (file) => file !== "agent" && !/^\.|\.crdownload$/.test(file) && !before.has(file),
+      ),
     { delayMs: () => 100, giveUp: (attempts) => attempts >= 50 },
   );
   return { name, text: name && (await contentSoon(path.join(folder, name))) };
@@ -156,7 +151,7 @@ async function agentPageOfOwner() {
 }
 
 test.each(["tab", "popup"])(
-  "a download in an agent's %s in the user's browser is saved once, among the agents' files",
+  "a download in an agent's %s in the user's browser stays where Chrome put it, with a copy among the agents' files",
   async (place) => {
     const opened = await agentPageOfOwner();
     const page =
@@ -170,7 +165,7 @@ test.each(["tab", "popup"])(
     expect(await contentSoon(path.join(folder, "agent", name))).toBe("agent text");
     const user = await personalPage();
     expect(await arriving(() => user.click("#download"))).toEqual(REPORT);
-    expect(await filesOf(folder)).not.toContain(name);
+    expect(await contentSoon(path.join(folder, name))).toBe("agent text");
   },
 );
 
@@ -215,7 +210,12 @@ test("the owner's browser ends with its last window once the file they are loadi
   try {
     const page = await personalPage(files.url.href);
     const context = page.context();
-    await Promise.all([page.waitForEvent("download"), page.click("a")]);
+    await page.click("a");
+    await repeatUntil(
+      async () =>
+        (await filesOf(chosenFolder(mcp.config))).find((name) => name.endsWith(".crdownload")),
+      { delayMs: () => 50, giveUp: (attempts) => attempts >= 100 },
+    );
     const ended = context.waitForEvent("close", { timeout: 20_000 });
     await inSequence(context.pages(), (open) => open.close());
     rest.resolve();
