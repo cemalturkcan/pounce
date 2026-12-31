@@ -2,8 +2,8 @@ import { closedToAgents, hiddenTab } from "../screens/closed-tabs.ts";
 import path from "node:path";
 import type {
   BrowserContext,
+  CDPSession,
   Dialog,
-  Download,
   Frame,
   Page,
   Request,
@@ -16,7 +16,8 @@ import { isStreamingMime, isTextualMime } from "../shared/mime.ts";
 import type { ProfileSettings } from "./profile-settings.ts";
 import { logEvent } from "../log/logger.ts";
 import { ignoreRequest } from "./network.ts";
-import { downloadFolder, reserveDownload, saveDownload } from "./downloads.ts";
+import { eachFrameSession } from "./page-session.ts";
+import { type Arriving, downloadFolder, reserveDownload, saveArriving } from "./downloads.ts";
 import { consoleHookMode, openErrorChannel } from "./page-hooks.ts";
 import { answerForScript, answerLookOnly, dialogClosed, holdDialog } from "./dialogs.ts";
 import {
@@ -54,7 +55,8 @@ export type TabHost = {
   crashed(tab: Tab): void;
   closed(tab: Tab): void;
   popupSince(at: number, opener: Tab): "listed" | "opening" | undefined;
-  downloading(tab: Tab, download: Download, saving: Promise<string>): void;
+  downloading(tab: Tab, arriving: Arriving, saving: Promise<string>): void;
+  opensTab(tab: Tab, address: string): void;
 };
 
 function evictBodies(entries: NetworkEntry[], keep: NetworkEntry, budget: number) {
@@ -88,9 +90,31 @@ export function isUserDownload(tab: Pick<Tab, "owner" | "actions" | "scripts" | 
   );
 }
 
-async function folderFor(config: Config, tab: Tab) {
-  const folder = await downloadFolder(config);
-  return isUserDownload(tab) ? folder : path.join(folder, "agent");
+export const agentFolder = async (config: Config) =>
+  path.join(await downloadFolder(config), "agent");
+
+const folderFor = (config: Config, tab: Tab) =>
+  isUserDownload(tab) ? downloadFolder(config) : agentFolder(config);
+
+export async function receiveDownload(
+  tab: Tab,
+  arriving: Arriving,
+  { config, downloading }: Pick<TabHost, "config" | "downloading">,
+) {
+  tab.committingDocument = undefined;
+  const { name } = arriving;
+  if (tab.browse) {
+    pushEvent(tab, `a download of ${name} was blocked, because browsing only looks`);
+    await arriving.cancel();
+    return;
+  }
+  const saving = saveArriving(folderFor(config, tab), arriving);
+  pushBounded(tab.downloads, { at: arriving.at, name, saving }, 10);
+  downloading(tab, arriving, saving);
+  await saving.then(
+    (target) => tellSaved(tab, target),
+    (error: Error) => pushEvent(tab, `download of ${name} failed: ${error.message.split("\n")[0]}`),
+  );
 }
 
 export async function reserveFor(config: Config, tab: Tab, name: string) {
@@ -179,28 +203,6 @@ export function watchTab(tab: Tab, host: TabHost) {
       time: new Date().toISOString(),
       source: error.stack ? stackSource(error.stack) : undefined,
     });
-  });
-  page.on("download", (download) => {
-    tab.committingDocument = undefined;
-    if (tab.browse) {
-      pushEvent(
-        tab,
-        `a download of ${download.suggestedFilename()} was blocked, because browsing only looks`,
-      );
-      void download.cancel().catch(() => undefined);
-      return;
-    }
-    const saving = folderFor(host.config, tab).then((folder) => saveDownload(folder, download));
-    pushBounded(tab.downloads, { at: Date.now(), name: download.suggestedFilename(), saving }, 10);
-    host.downloading(tab, download, saving);
-    void saving
-      .then((target) => tellSaved(tab, target))
-      .catch((error: Error) =>
-        pushEvent(
-          tab,
-          `download of ${download.suggestedFilename()} failed: ${error.message.split("\n")[0]}`,
-        ),
-      );
   });
   const identityOf = (request: Request) => {
     const pending = tab.pending.get(request);
@@ -370,12 +372,24 @@ function answerBeforeUnload(tab: Tab, dialog: Dialog) {
   else pushEvent(tab, LEAVE_CANCELLED);
   void dialog.dismiss().catch(() => undefined);
 }
+
+function followOpenedTabs(host: TabHost, tab: Tab, session: CDPSession) {
+  session.on("Page.frameRequestedNavigation", ({ url, disposition }) => {
+    if (disposition === "newTab" || disposition === "newWindow") host.opensTab(tab, url);
+  });
+}
+
 function watchSession(host: TabHost, tab: Tab) {
+  eachFrameSession(tab.page, async (session) => {
+    followOpenedTabs(host, tab, session);
+    await session.send("Page.enable");
+  });
   void tab.session
     .then(async (session) => {
       session.on("Page.windowOpen", (event) =>
         expectPopup(host, tab, event.url, event.userGesture),
       );
+      followOpenedTabs(host, tab, session);
       session.on("Page.javascriptDialogClosed", () => dialogClosed(tab));
       session.on("Page.frameNavigated", ({ frame, type }) => {
         if (frame.parentId) return;

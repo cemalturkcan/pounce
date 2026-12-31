@@ -7,7 +7,8 @@ export async function guardDocuments(
   session: CDPSession,
   agentTab: (targetId: string) => Tab | undefined,
 ) {
-  const families = await TargetFamilies.watch(session, agentTab);
+  const { defaultBrowserContextId } = await session.send("Target.getBrowserContexts");
+  const families = await TargetFamilies.watch(session, agentTab, defaultBrowserContextId);
   async function personal(frameId: string) {
     const place = await families.find(frameId);
     return place !== undefined && !place.agent;

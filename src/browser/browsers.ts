@@ -4,8 +4,11 @@ import { isIP } from "node:net";
 import type { Config } from "../config/config.ts";
 import { ToolError } from "../shared/errors.ts";
 import { BrowsingGroups } from "./browsing-groups.ts";
+import type { Arrivals } from "./downloads.ts";
 import { ConsoleHookScript, consoleHookMode } from "./page-hooks.ts";
 import { isLocalNetworkHost, ProfileSettings } from "./profile-settings.ts";
+import type { Tab } from "./tab.ts";
+import type { TargetFamilies } from "./target-families.ts";
 
 export const BROWSERS = ["agents", "owner"] as const;
 export type BrowserName = (typeof BROWSERS)[number];
@@ -22,6 +25,8 @@ export class BrowserLife {
   ending?: Promise<void>;
   windowId?: number;
   groups = new BrowsingGroups();
+  families?: TargetFamilies<Tab>;
+  arrivals?: Arrivals;
   readonly otherProfileDir: string;
 
   constructor(name: BrowserName, config: Config) {

@@ -1,5 +1,5 @@
 import {
-  personalSaves,
+  receivePersonal,
   watchPersonalTabs,
   openAccountTab,
   openPersonalTab,
@@ -48,7 +48,7 @@ import { launchBrowser, skipInjectRoute } from "./launch.ts";
 import { type BrowserName, BrowserLife, protectAccountTab, stopPopupDocument } from "./browsers.ts";
 import { CookieSets, guardSharedCookies, type TabPlace } from "./clean-tabs.ts";
 import { answerWithoutTab } from "./dialogs.ts";
-import { followDownloads } from "./downloads.ts";
+import { Arrivals, type Arriving, followDownloads, saveArriving } from "./downloads.ts";
 import { TargetFamilies } from "./target-families.ts";
 import { belongsElsewhere, nextFrame, ownerWindow, RenderKeeper } from "./foreground.ts";
 import { installPasskeyHook, PASSKEY_KEY } from "./page-hooks.ts";
@@ -66,7 +66,15 @@ import {
   UNCLAIMED_OWNER,
 } from "./tab.ts";
 import { describeMissingTab, TabCounter, TabHistory } from "./tab-ids.ts";
-import { reserveFor, tellSaved, type TabHost, watchDialogs, watchTab } from "./tab-watch.ts";
+import {
+  agentFolder,
+  receiveDownload,
+  reserveFor,
+  tellSaved,
+  type TabHost,
+  watchDialogs,
+  watchTab,
+} from "./tab-watch.ts";
 import { writeFile } from "node:fs/promises";
 
 const CLOSE_TIMEOUT_MS = 10_000;
@@ -74,6 +82,7 @@ export const ACTION_TIMEOUT_MS = 8_000;
 export const NAVIGATION_TIMEOUT_MS = 30_000;
 const SHUTDOWN_TIMEOUT_MS = 10_000;
 const DOWNLOAD_START_MS = 3000;
+const DOWNLOAD_POLL_MS = 50;
 const DOWNLOAD_SAVE_MS = 60_000;
 const ORPHAN_IDLE_MS = 30 * 60 * 1000;
 const ORPHAN_SWEEP_MS = 5 * 60 * 1000;
@@ -133,10 +142,11 @@ export class BrowserManager {
         void this.closeTab(tab.id, { reason: "crashed" }).catch(() => undefined);
       },
       closed: (tab) => this.onClose(tab),
-      downloading: (tab, download, saving) => {
-        if (tab.screen) this.screens?.downloads.begin(tab, download, saving);
+      downloading: (tab, arriving, saving) => {
+        if (tab.screen) this.screens?.downloads.begin(tab, arriving, saving);
         void saving.catch(() => undefined).finally(this.cookies.hold(tab.page.context()));
       },
+      opensTab: (tab, address) => this.lives[tab.browser].families?.opensTab(tab, address),
       popupSince: (at, opener) => {
         if (
           this.openedPopups.some(
@@ -296,15 +306,21 @@ export class BrowserManager {
     if (browser) {
       const session = await this.browserCDPSession(browser);
       life.groups.follow(session);
-      const families = await TargetFamilies.watch(session, (id) =>
-        this.listTabs().find((tab) => tab.targetId === id),
+      const { defaultBrowserContextId } = await session.send("Target.getBrowserContexts");
+      const families = await TargetFamilies.watch(
+        session,
+        (id) => this.listTabs().find((tab) => tab.targetId === id),
+        life.name === "owner" ? defaultBrowserContextId : undefined,
       );
-      session.on("Browser.downloadWillBegin", (event) => {
-        if (!this.screens) return;
-        const from = families.find(event.frameId).then((place) => place?.agent);
-        void this.screens.downloads.arriving(event, from);
+      life.families = families;
+      life.arrivals = new Arrivals(session, life.config, async (arriving, { frameId, url }) => {
+        const { agent, foreign, pages } = await families.origin(frameId, url);
+        if (agent) await this.receiveFor(agent, arriving, life);
+        else if (foreign) return;
+        else if (life.name === "owner")
+          await receivePersonal(context, life.config, arriving, pages);
+        else await saveArriving(agentFolder(life.config), arriving);
       });
-      session.on("Browser.downloadProgress", (event) => this.screens?.downloads.arrived(event));
     }
     await this.equip(context, life);
     if (life.name === "owner") {
@@ -315,7 +331,9 @@ export class BrowserManager {
       const account = await ownerWindow(context, session);
       life.windowId = account.windowId;
       const closed = () =>
-        void Promise.all(personalSaves(context)).then(() => this.endWithoutWindows(context, life));
+        void Promise.all(life.arrivals?.saving ?? []).then(() =>
+          this.endWithoutWindows(context, life),
+        );
       session.on("Target.targetDestroyed", closed);
       account.keeper.once("close", () => {
         life.windowClosed = true;
@@ -345,6 +363,11 @@ export class BrowserManager {
     );
   }
 
+  private receiveFor(tab: Tab, arriving: Arriving, { config }: BrowserLife) {
+    arriving.contextId = this.cookies.idOf(tab.page.context());
+    return receiveDownload(tab, arriving, { ...this.host, config });
+  }
+
   private async endWithoutWindows(context: BrowserContext, life: BrowserLife) {
     if (!life.ending && (await this.hasNoWindows(context, life)))
       life.ending ??= context
@@ -358,7 +381,7 @@ export class BrowserManager {
 
   private async hasNoWindows(context: BrowserContext, life: BrowserLife) {
     const browser = context.browser();
-    if (!browser || !life.windowClosed || personalSaves(context).length) return false;
+    if (!browser || !life.windowClosed || life.arrivals?.saving.size) return false;
     try {
       const session = await this.browserCDPSession(browser);
       const { targetInfos } = await session.send("Target.getTargets");
@@ -425,6 +448,7 @@ export class BrowserManager {
         { browser: life.name, reason: "unexpected", tabs: this.tabs.size },
         "warn",
       );
+    void life.arrivals?.end();
     life.context = undefined;
     life.starting = undefined;
     life.windowId = undefined;
@@ -621,11 +645,11 @@ export class BrowserManager {
 
   async downloadSince(tab: Tab, since: number) {
     const find = () => tab.downloads.find((entry) => entry.at >= since);
-    if (!find() && !tab.page.isClosed())
-      await tab.page
-        .waitForEvent("download", { timeout: DOWNLOAD_START_MS })
-        .catch(() => undefined);
-    const entry = find();
+    const until = Date.now() + DOWNLOAD_START_MS;
+    const entry = await repeatUntil(async () => find(), {
+      delayMs: () => DOWNLOAD_POLL_MS,
+      giveUp: () => tab.page.isClosed() || Date.now() > until,
+    });
     if (!entry) return undefined;
     const saved = await withDeadline(entry.saving, DOWNLOAD_SAVE_MS).catch((error: Error) => error);
     if (saved === TIMED_OUT)
@@ -1185,7 +1209,10 @@ export class BrowserManager {
       Object.values(this.lives).map(async (life) => {
         if (!life.starting) return;
         await withDeadline(
-          life.starting.then((context) => context.close()).catch(() => undefined),
+          life.starting
+            .then((context) => context.close())
+            .then(() => life.arrivals?.end())
+            .catch(() => undefined),
           SHUTDOWN_TIMEOUT_MS,
         );
       }),

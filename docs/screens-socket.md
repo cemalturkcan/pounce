@@ -397,11 +397,13 @@ tab that cannot be closed stays shut.
 | Turp   | `collect_download` | `download`: Turp has taken the file away, or does not want it, and pounce forgets it. One on its way is ended   |
 
 - `state` is `running`, `complete`, `broken` or `cancelled`. It is told with each change of the state, and while it runs at most
-  once a second. `size` is `null` while the site does not say it, and `received` stays 0 when pounce cannot tell which
-  transfer is the one of the tab.
+  once a second. `size` is `null` while the site does not say it.
 - `path` is there only when it is `complete`. The file is Turp's then, to move away.
 - `held` and `secret` say how the tab was when the download began, because the tab can be gone.
 - One that is on its way when its tab closes is `broken`, without a file.
+- **Filled:** The tab of a `download` is the one whose page or frame began it. When a link, a click with ctrl or shift or a
+  middle click opens another tab for it, it is the tab the link was in. The file gets its name when it is complete; until then
+  nothing stands in the folder.
 - **Filled:** `collect_download` leaves a complete file where it lies. The agents hear of a file that came while the owner had
   the tab when it is given back, if the file is still there.
 - **Filled:** A `complete` one that nobody collected is told on after its Chrome has ended. When pounce itself ends it is told

@@ -1,11 +1,19 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { EventEmitter } from "node:events";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { Download } from "playwright-core";
+import type { CDPSession } from "playwright-core";
 import type { ServerMessage } from "../screens/messages.ts";
 import type { Tab } from "./tab.ts";
-import { downloadFolder, Downloads, reserveDownload } from "./downloads.ts";
+import {
+  arrivingDownloads,
+  Arrivals,
+  downloadFolder,
+  Downloads,
+  reserveDownload,
+  saveArriving,
+} from "./downloads.ts";
 
 let home = "";
 
@@ -87,105 +95,100 @@ test("a suggested name with folders in it stays inside the download folder", asy
 
 type Told = Extract<ServerMessage, { kind: "download" }>;
 
-const URL_OF_FILE = "https://files.example/report.csv";
 const NAME = "report.csv";
+
+function browserWith(tab: () => Promise<Tab>) {
+  // SAFETY: the arrivals only listen to the session and send it a cancel
+  const session = Object.assign(new EventEmitter(), {
+    send: async (method: string, { guid }: { guid: string }) => void asked.push([method, guid]),
+  }) as EventEmitter & CDPSession;
+  const asked: string[][] = [];
+  const told: Told[] = [];
+  const downloads = new Downloads((message) => told.push(message));
+  const folder = arrivingDownloads({ dataDir: home });
+  const arrivals = new Arrivals(session, { dataDir: home }, async (arriving) => {
+    const from = await tab();
+    const saving = saveArriving(Promise.resolve(path.join(home, "Downloads")), arriving);
+    downloads.begin(from, arriving, saving);
+    await saving.catch(() => undefined);
+  });
+  return {
+    arrivals,
+    downloads,
+    asked,
+    told,
+    async begins(guid: string) {
+      session.emit("Browser.downloadWillBegin", {
+        guid,
+        suggestedFilename: NAME,
+        frameId: "frame",
+        url: "https://files.example/report.csv",
+      });
+      await mkdir(folder, { recursive: true });
+      await writeFile(path.join(folder, guid), guid);
+    },
+    moves: (guid: string, receivedBytes: number, totalBytes: number, state = "inProgress") =>
+      session.emit("Browser.downloadProgress", { guid, receivedBytes, totalBytes, state }),
+    raw: () => readdir(folder),
+  };
+}
 
 // SAFETY: the list reads only the id, the owner and the screen of a tab
 const tabOf = (id: string) => ({ id, owner: "one" }) as Tab;
 
-function downloadsOfOneUrl() {
-  const told: Told[] = [];
-  const downloads = new Downloads((message) => told.push(message));
-  const mine = tabOf("t1");
-  const progress = (guid: string, receivedBytes: number, totalBytes: number, state: string) =>
-    downloads.arrived({ guid, receivedBytes, totalBytes, state });
-  return {
-    downloads,
-    mine,
-    progress,
-    announce: (guid: string, from: Promise<Tab | undefined> = Promise.resolve(mine)) =>
-      downloads.arriving({ guid, url: URL_OF_FILE, suggestedFilename: NAME }, from),
-    begin(tab = mine) {
-      // SAFETY: the list reads only the address and the name of a download and calls its cancel
-      const download = {
-        url: () => URL_OF_FILE,
-        suggestedFilename: () => NAME,
-        cancel: async () => undefined,
-      } as Download;
-      downloads.begin(tab, download, new Promise(() => undefined));
-      return told.at(-1)?.download ?? "";
-    },
-    shown: (id: string) => {
-      const message = downloads.get(id)?.message;
-      return [message?.received, message?.size];
-    },
-  };
-}
-
-test("a download of a name that was collected before starts without its progress", async () => {
-  const { downloads, announce, progress, begin, shown } = downloadsOfOneUrl();
-  await announce("first");
-  const first = downloads.get(begin());
-  progress("first", 13, 13, "inProgress");
-  if (first) void downloads.collect(first);
-  await announce("second");
-  const second = begin();
-  progress("second", 4096, 8192, "inProgress");
-  expect(shown(second)).toEqual([4096, 8192]);
-});
-
-test("a download does not take the progress of one that comes from no tab of an agent", async () => {
-  const { announce, progress, begin, shown } = downloadsOfOneUrl();
-  await announce("elsewhere", Promise.resolve(undefined));
-  progress("elsewhere", 13, 130, "inProgress");
-  await announce("mine");
-  const id = begin();
-  progress("mine", 4096, 8192, "inProgress");
-  expect(shown(id)).toEqual([4096, 8192]);
-});
-
-test("a download does not take the progress of one that comes from another tab", async () => {
-  const { mine, announce, progress, begin, shown } = downloadsOfOneUrl();
-  const other = tabOf("t2");
-  await announce("other", Promise.resolve(other));
-  await announce("mine");
-  const ids = [begin(mine), begin(other)];
-  progress("other", 10, 100, "inProgress");
-  progress("mine", 20, 200, "inProgress");
-  expect(ids.map(shown)).toEqual([
-    [20, 200],
+test("two downloads of one name in one tab tell each its own progress", async () => {
+  const { downloads, begins, moves } = browserWith(async () => tabOf("t1"));
+  await begins("first");
+  await begins("second");
+  moves("second", 20, 200);
+  moves("first", 10, 100);
+  expect(downloads.list().map(({ received, size }) => [received, size])).toEqual([
     [10, 100],
+    [20, 200],
   ]);
 });
 
 test("a download whose tab is found late has the progress made until then", async () => {
-  const { mine, announce, progress, begin, shown } = downloadsOfOneUrl();
   const found = Promise.withResolvers<Tab>();
-  const announced = announce("late", found.promise);
-  const id = begin();
-  progress("late", 4096, 8192, "inProgress");
-  found.resolve(mine);
-  await announced;
-  expect(shown(id)).toEqual([4096, 8192]);
+  const { told, begins, moves } = browserWith(() => found.promise);
+  await begins("late");
+  moves("late", 4096, 8192);
+  found.resolve(tabOf("t1"));
+  await Bun.sleep(0);
+  expect(told).toMatchObject([{ received: 4096, size: 8192 }]);
 });
 
-test("a download has no progress when it cannot be told where it comes from", async () => {
-  const { announce, progress, begin, shown } = downloadsOfOneUrl();
-  await announce("lost", Promise.reject(new Error("The target closed.")));
-  const id = begin();
-  progress("lost", 4096, 8192, "inProgress");
-  expect(shown(id)).toEqual([0, null]);
+test("a complete download has its content under its name", async () => {
+  const { arrivals, begins, moves } = browserWith(async () => tabOf("t1"));
+  await begins("whole");
+  moves("whole", 5, 5, "completed");
+  await Promise.all(arrivals.saving);
+  expect(await readFile(path.join(home, "Downloads", NAME), "utf8")).toBe("whole");
 });
 
-test("two downloads of one name in one tab tell each its own progress", async () => {
-  const { announce, progress, begin, shown } = downloadsOfOneUrl();
-  await announce("first");
-  await announce("second");
-  const ids = [begin(), begin()];
-  progress("second", 20, 200, "inProgress");
-  progress("first", 10, 100, "inProgress");
-  expect(ids.map(shown)).toEqual([
-    [10, 100],
-    [20, 200],
-  ]);
+test("a cancelled download asks the browser to end that one", async () => {
+  const { downloads, asked, begins, moves } = browserWith(async () => tabOf("t1"));
+  await begins("first");
+  await begins("second");
+  const entry = downloads.get(downloads.list()[1]?.download ?? "");
+  if (!entry) throw new Error("No second download");
+  const cancelling = downloads.cancel(entry);
+  moves("second", 0, 0, "canceled");
+  expect(await cancelling).toBe("cancelled");
+  expect(asked).toEqual([["Browser.cancelDownload", "second"]]);
+});
+
+test("a download that runs when its browser ends is broken", async () => {
+  const { arrivals, downloads, begins } = browserWith(async () => tabOf("t1"));
+  await begins("running");
+  await arrivals.end();
+  expect(downloads.list()).toMatchObject([{ state: "broken", path: null }]);
+});
+
+test("the end of a browser leaves none of its unnamed files", async () => {
+  const { arrivals, begins, moves, raw } = browserWith(async () => tabOf("t1"));
+  await begins("whole");
+  moves("whole", 5, 5, "completed");
+  await arrivals.end();
+  expect(await raw()).toEqual([]);
 });

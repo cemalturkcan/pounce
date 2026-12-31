@@ -128,8 +128,12 @@ one case looked at, the capture inside a tab with cookies of its own did not sta
   reach closed shadow roots or SVG animations, and starts endless ones again after its picture, so nothing could be measured. The
   close picture is taken by the protocol too, because Playwright enlarges only with another `devicePixelRatio`.
 - **Recording** (`src/browser/recording.ts`) records a tab to mp4 through the system ffmpeg.
-- **Downloads** (`src/browser/tab-watch.ts`, `src/browser/downloads.ts`) go to the folder set in Chrome, those of agents to
-  `agent` below it. Those of the owner's own tabs, which no tool sees, are saved by `src/screens/owner-tabs.ts`. Names are claimed with an exclusive create and numbered like Chrome (`name (1).ext`).
+- **Downloads** (`src/browser/downloads.ts`) are followed by the events of the browser, not of a page, because a tab that turns
+  into a download never becomes a page. The frame, its opener or the link that was pressed (`src/browser/target-families.ts`)
+  says whose they are. They go to the folder set in Chrome, those of agents to `agent` below it
+  (`src/browser/tab-watch.ts`), those of the owner's own tabs straight into it (`src/screens/owner-tabs.ts`). What the owner loads
+  in an incognito or guest window is left to Chrome. Chrome tells nobody of what an extension loads: in the agents' browser it
+  lies in `DATA/downloads` without its name, and the owner's browser runs no extensions. Names are claimed with an exclusive create and numbered like Chrome (`name (1).ext`).
 - **Scripts.** `run_script` runs each script, foreground or background, in its own worker thread (src/script/worker.ts); src/script/host.ts is the main-thread side and src/script/wire.ts the shared message and value encoding. Calls on browser objects block the worker on an `Atomics.wait` while the main thread runs them on the real Playwright object, so synchronous methods (locator chains, `url()`, `on()`) stay synchronous; a call that returns a promise answers with a pending id that is settled by a later message. Class instances come back as handles (released when the worker's proxy is collected, counted so a handle sent again in flight survives), plain data as structured-clone copies, and functions the script passes become callbacks the main thread invokes in the worker (functions given to `evaluate`, `$eval`, `addInitScript` and `waitForFunction` are sent as source). On timeout or cancel the host aborts the script's `signal`, waits up to 200 ms for its listeners, then terminates the worker and removes what the script registered.
 
 ## Deferred, with reasons

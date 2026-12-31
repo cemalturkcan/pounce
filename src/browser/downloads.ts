@@ -1,11 +1,12 @@
-import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { access, copyFile, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { CDPSession, Download } from "playwright-core";
+import type { CDPSession } from "playwright-core";
 import { z } from "zod";
 import type { Config } from "../config/config.ts";
+import { logEvent } from "../log/logger.ts";
 import type { ServerMessage } from "../screens/messages.ts";
 import { parseJson } from "../shared/decode.ts";
-import { pushBounded, type Tab } from "./tab.ts";
+import type { Tab } from "./tab.ts";
 
 type DownloadFolders = Pick<Config, "profileDir" | "homeDir" | "userDirsFile">;
 
@@ -65,34 +66,14 @@ export async function reserveDownload(folder: string, suggested: string) {
   return claimFree(folder, plainName(suggested), 0);
 }
 
-export async function saveDownload(folder: string, download: Download) {
-  const target = await reserveDownload(folder, download.suggestedFilename());
-  try {
-    await download.saveAs(target);
-  } catch (error) {
-    await rm(target, { force: true });
-    throw error;
-  }
-  return target;
-}
-
 export const arrivingDownloads = ({ dataDir }: Pick<Config, "dataDir">) =>
   path.join(dataDir, "downloads");
 
 type DownloadMessage = Extract<ServerMessage, { kind: "download" }>;
-type Arrival = {
-  guid: string;
-  url: string;
-  name: string;
-  tab?: Tab;
-  received: number;
-  size: number | null;
-};
 type Entry = {
   message: DownloadMessage;
   tab: Tab;
-  download?: Pick<Download, "cancel" | "url" | "suggestedFilename">;
-  arrival?: Arrival;
+  arriving?: Arriving;
   stopped?: "cancelled" | "broken";
   settled: Promise<void>;
   toldAt: number;
@@ -112,13 +93,110 @@ export async function followDownloads(
   });
 }
 
+type Progress = { receivedBytes: number; totalBytes: number; state: string };
+
+export class Arriving {
+  readonly at = Date.now();
+  readonly name: string;
+  readonly file: Promise<string>;
+  contextId?: string;
+  received = 0;
+  size: number | null = null;
+  progressed?: () => void;
+  private readonly session: CDPSession;
+  private readonly guid: string;
+  private readonly raw: string;
+  private readonly ended = Promise.withResolvers<string>();
+
+  constructor(session: CDPSession, folder: string, guid: string, name: string) {
+    this.session = session;
+    this.guid = guid;
+    this.name = name;
+    this.raw = path.join(folder, guid);
+    this.file = this.ended.promise;
+    this.file.catch(() => undefined);
+  }
+
+  advance({ receivedBytes, totalBytes, state }: Progress) {
+    this.received = receivedBytes;
+    this.size = totalBytes || null;
+    this.progressed?.();
+    if (state === "completed") this.ended.resolve(this.raw);
+    else if (state === "canceled") this.fail("canceled");
+  }
+
+  fail(reason: string) {
+    this.ended.reject(new Error(reason));
+  }
+
+  async cancel() {
+    await this.session
+      .send("Browser.cancelDownload", { guid: this.guid, browserContextId: this.contextId })
+      .catch(() => undefined);
+  }
+
+  async discard() {
+    await rm(this.raw, { force: true });
+  }
+}
+
+export async function saveArriving(folder: Promise<string>, arriving: Arriving) {
+  const [place, raw] = await Promise.all([folder, arriving.file]);
+  await access(raw);
+  const target = await reserveDownload(place, arriving.name);
+  try {
+    await copyFile(raw, target);
+  } catch (error) {
+    await rm(target, { force: true });
+    throw error;
+  }
+  return target;
+}
+
+type Begun = { frameId: string; url: string };
+
+export class Arrivals {
+  readonly saving = new Set<Promise<void | boolean>>();
+  private readonly arriving = new Map<string, Arriving>();
+  private ending?: Promise<void>;
+
+  constructor(
+    session: CDPSession,
+    config: Pick<Config, "dataDir">,
+    receive: (arriving: Arriving, begun: Begun) => Promise<void>,
+  ) {
+    session.on("Browser.downloadWillBegin", ({ guid, suggestedFilename, frameId, url }) => {
+      if (this.arriving.has(guid)) return;
+      const folder = arrivingDownloads(config);
+      const arriving = new Arriving(session, folder, guid, suggestedFilename);
+      this.arriving.set(guid, arriving);
+      const saving = receive(arriving, { frameId, url })
+        .catch(({ code }: NodeJS.ErrnoException) => logEvent("download_failed", { code }, "warn"))
+        .finally(() => this.saving.delete(saving));
+      this.saving.add(saving);
+    });
+    session.on("Browser.downloadProgress", (progress) =>
+      this.arriving.get(progress.guid)?.advance(progress),
+    );
+  }
+
+  end() {
+    return (this.ending ??= this.finish());
+  }
+
+  private async finish() {
+    for (const arriving of this.arriving.values()) arriving.fail("the browser ended");
+    await Promise.all(this.saving);
+    await Promise.all([...this.arriving.values()].map((arriving) => arriving.discard()));
+    this.arriving.clear();
+  }
+}
+
 const PROGRESS_MS = 1000;
-const ARRIVALS = 100;
 
 export class Downloads {
   private readonly tell: (message: DownloadMessage) => void;
   private readonly entries = new Map<string, Entry>();
-  private readonly arrivals: Arrival[] = [];
 
   constructor(tell: (message: DownloadMessage) => void) {
     this.tell = tell;
@@ -132,37 +210,11 @@ export class Downloads {
     return this.entries.get(id);
   }
 
-  async arriving(
-    { guid, url, suggestedFilename }: Record<"guid" | "url" | "suggestedFilename", string>,
-    from: Promise<Tab | undefined>,
-  ) {
-    const arrival: Arrival = { guid, url, name: suggestedFilename, received: 0, size: null };
-    pushBounded(this.arrivals, arrival, ARRIVALS);
-    arrival.tab = await from.catch(() => undefined);
-    if (!arrival.tab) this.retire(arrival);
-    for (const entry of this.entries.values()) this.match(entry);
-  }
-
-  arrived(progress: { guid: string; receivedBytes: number; totalBytes: number; state: string }) {
-    const isIt = ({ guid }: Arrival) => guid === progress.guid;
-    const entry = [...this.entries.values()].find(({ arrival }) => arrival && isIt(arrival));
-    const arrival = entry?.arrival ?? this.arrivals.find(isIt);
-    if (!arrival) return;
-    arrival.received = progress.receivedBytes;
-    arrival.size = progress.totalBytes || null;
-    if (entry) this.advance(entry);
-    else if (progress.state !== "inProgress") this.retire(arrival);
-  }
-
-  private retire(arrival: Arrival) {
-    const index = this.arrivals.indexOf(arrival);
-    if (index !== -1) this.arrivals.splice(index, 1);
-  }
-
-  begin(tab: Tab, download: Download, saving: Promise<string>) {
-    const entry = this.add(tab, download.suggestedFilename());
-    entry.download = download;
-    this.match(entry);
+  begin(tab: Tab, arriving: Arriving, saving: Promise<string>) {
+    const entry = this.add(tab, arriving.name);
+    entry.arriving = arriving;
+    entry.message = { ...entry.message, received: arriving.received, size: arriving.size };
+    arriving.progressed = () => this.advance(entry);
     this.send(entry);
     entry.settled = this.settle(entry, saving);
   }
@@ -191,7 +243,7 @@ export class Downloads {
 
   private async stop(entry: Entry, state: "cancelled" | "broken") {
     entry.stopped ??= state;
-    await entry.download?.cancel().catch(() => undefined);
+    await entry.arriving?.cancel();
     await entry.settled;
   }
 
@@ -218,25 +270,10 @@ export class Downloads {
     return entry;
   }
 
-  private match(entry: Entry) {
-    const { download } = entry;
-    if (!download || entry.arrival || entry.message.state !== "running") return;
-    const arrival = this.arrivals.find(
-      ({ url, name, tab }) =>
-        url === download.url() &&
-        name === download.suggestedFilename() &&
-        (!tab || tab === entry.tab),
-    );
-    if (!arrival?.tab) return;
-    entry.arrival = arrival;
-    this.retire(arrival);
-    this.advance(entry);
-  }
-
   private advance(entry: Entry) {
-    const { arrival, message } = entry;
-    if (!arrival || message.state !== "running") return;
-    const { received, size } = arrival;
+    const { arriving, message } = entry;
+    if (!arriving || message.state !== "running") return;
+    const { received, size } = arriving;
     if (message.received === received && message.size === size) return;
     entry.message = { ...message, received, size };
     if (!entry.toldAt || entry.timer) return;

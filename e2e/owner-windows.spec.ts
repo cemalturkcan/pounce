@@ -1,7 +1,9 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { readlink } from "node:fs/promises";
+import { readdir, readlink } from "node:fs/promises";
+import path from "node:path";
 import type { BrowserContext, Page } from "playwright-core";
 import { inSequence, repeatUntil } from "../src/shared/async.ts";
+import { followDownloads } from "../src/browser/downloads.ts";
 import { AgentDisplay } from "../src/browser/foreground.ts";
 import { startMcpHarness, type McpHarness } from "../tests/mcpHarness.ts";
 import { ownDesktop } from "./desktop.ts";
@@ -12,9 +14,13 @@ const site = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
   fetch: ({ url }) =>
-    new Response(`<title>${new URL(url).pathname.slice(1)}</title><p>Text</p>`, {
-      headers: { "content-type": "text/html" },
-    }),
+    url.endsWith("/file")
+      ? new Response("text", {
+          headers: { "content-disposition": "attachment; filename=report.csv" },
+        })
+      : new Response(`<title>${new URL(url).pathname.slice(1)}</title><p>Text</p>`, {
+          headers: { "content-type": "text/html" },
+        }),
 });
 const at = (name: string) => site.url.href + name;
 
@@ -213,4 +219,21 @@ test("a tab the owner was looking at when the list was read keeps that time afte
     await fromCommandLine("--new-window")(desk);
     const mine = (await list(desk)).find(({ address }) => address === at("mine"));
     expect(mine?.lookedAt).toBeGreaterThanOrEqual(read);
+  }));
+
+const load = (from: Page) => from.evaluate(() => void location.assign("/file"));
+
+test("what the owner loads in an incognito window stays with Chrome", () =>
+  onDesktop(async (desk) => {
+    const page = await fromCommandLine("--incognito")(desk);
+    const session = await browserSession(desk.context);
+    await followDownloads(session, desk.harness.config);
+    const begun = new Promise((resolve) => session.on("Browser.downloadWillBegin", resolve));
+    await load(page);
+    await begun;
+    await load(desk.page);
+    const folder = path.join(desk.harness.workDir, "Downloads");
+    const files = () => readdir(folder).catch(() => []);
+    await soon(async () => (await files()).length || undefined);
+    expect(await files()).toEqual(["report.csv"]);
   }));

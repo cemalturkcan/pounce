@@ -1,12 +1,13 @@
-import type { BrowserContext, CDPSession, Page, Request, Download, Frame } from "playwright-core";
+import type { BrowserContext, CDPSession, Page, Request } from "playwright-core";
 import { z } from "zod";
-import { downloadFolder, saveDownload } from "../browser/downloads.ts";
+import { type Arriving, downloadFolder, saveArriving } from "../browser/downloads.ts";
+import type { Config } from "../config/config.ts";
 import { ACTION_TIMEOUT_MS, type BrowserManager } from "../browser/manager.ts";
 import type { OwnerWindow } from "../browser/foreground.ts";
 import { ownerDisplays } from "../browser/launch.ts";
 import { runCommand } from "../cli/process.ts";
 import { currentPage } from "./native-tabs.ts";
-import { pageSession } from "../browser/page-session.ts";
+import { eachFrameSession, pageSession } from "../browser/page-session.ts";
 import { repeatUntil, withDeadline, TIMED_OUT, withTimeout } from "../shared/async.ts";
 import { parseJson, parseJsonOrThrow } from "../shared/decode.ts";
 import { logEvent } from "../log/logger.ts";
@@ -107,9 +108,9 @@ function missing() {
   return new ScreenError("unknown_tab", "This is not an open personal tab.");
 }
 
-const transfers = new WeakMap<Page, Set<Request | Download>>();
-function started(page: Page, item: Request | Download) {
-  const pending = transfers.get(page) ?? new Set<Request | Download>();
+const transfers = new WeakMap<Page, Set<Request>>();
+function started(page: Page, item: Request) {
+  const pending = transfers.get(page) ?? new Set<Request>();
   pending.add(item);
   transfers.set(page, pending);
   return () => {
@@ -140,33 +141,13 @@ export function watchPersonalTabs(
     if (manager.tabOf(page)) return;
     const target = personal.targetOf(page);
     const watching = target
-      .then(async (own) => own && observeEdits(await pageSession(page)))
+      .then(async (own) => {
+        if (!own) return;
+        eachFrameSession(page, observeEdits);
+        await observeEdits(await pageSession(page));
+      })
       .catch(() => undefined);
     personal.watching.set(page, watching);
-    const watched = new WeakSet<Frame>();
-    page.on("framenavigated", (frame) => {
-      if (frame === page.mainFrame() || watched.has(frame)) return;
-      void target
-        .then(async (own) => {
-          if (!own) return;
-          const session = await context.newCDPSession(frame);
-          watched.add(frame);
-          session.once("close", () => watched.delete(frame));
-          await observeEdits(session);
-        })
-        .catch(() => undefined);
-    });
-    page.on("download", (download) => {
-      if (manager.tabOf(page)) return;
-      const saving = downloadFolder(manager.config)
-        .then((folder) => saveDownload(folder, download))
-        .catch(({ code }: NodeJS.ErrnoException) =>
-          logEvent("personal_download_failed", { code }, "warn"),
-        )
-        .finally(() => personal.saving.delete(saving))
-        .finally(started(page, download));
-      personal.saving.add(saving);
-    });
   };
   context.on("page", watch);
   for (const page of context.pages()) watch(page);
@@ -178,9 +159,24 @@ export async function openPersonalTab(context: BrowserContext) {
   return state.newTab();
 }
 
-export const personalSaves = (context: BrowserContext) => [
-  ...(contexts.get(context)?.saving ?? []),
-];
+export async function receivePersonal(
+  context: BrowserContext,
+  config: Config,
+  arriving: Arriving,
+  pages: string[],
+) {
+  const loading = contexts.get(context)?.loading;
+  loading?.set(arriving, pages);
+  try {
+    await saveArriving(downloadFolder(config), arriving);
+  } catch (error) {
+    // SAFETY: only the code is read, and an error without one has undefined there
+    logEvent("personal_download_failed", { code: (error as NodeJS.ErrnoException).code }, "warn");
+  } finally {
+    loading?.delete(arriving);
+    await arriving.discard();
+  }
+}
 
 export async function lendWindow(page: Page) {
   await contexts.get(page.context())?.lend(page);
@@ -216,7 +212,7 @@ class PersonalBrowser {
   private readonly foreign = new WeakSet<Page>();
   private readonly focusedAt = new Map<number, number>();
   readonly last = new Map<string, Listed>();
-  readonly saving = new Set<Promise<unknown>>();
+  readonly loading = new Map<Arriving, string[]>();
   readonly watching = new WeakMap<Page, Promise<unknown>>();
   control?: ReturnType<typeof controls>;
   constructor(context: BrowserContext, { windowId, keeper, contextId }: OwnerWindow) {
@@ -705,6 +701,10 @@ async function tryClose(
   let finished = false;
   let expired = false;
   let changed = false;
+  let targetId: string | undefined;
+  const transferring = () =>
+    transfers.get(page)?.size ||
+    [...state.loading.values()].some((from) => from.some((id) => id === targetId));
   const invalidate = () => {
     changed = true;
   };
@@ -712,6 +712,7 @@ async function tryClose(
   page.on("framedetached", invalidate);
   page.on("framenavigated", invalidate);
   async function inspect(): Promise<Stayed> {
+    targetId = await state.targetOf(page);
     const renderers = await Promise.all(
       frames.map(async (frame) => {
         const main = frame === page.mainFrame();
@@ -734,7 +735,7 @@ async function tryClose(
     const states = await Promise.all(
       documents.map((d) => inspectFrame(d.session, d.frameId, d.contextId, d.observer)),
     );
-    if (states.includes("transfer") || transfers.get(page)?.size) return "transfer";
+    if (states.includes("transfer") || transferring()) return "transfer";
     if (states.includes("typed") || documents.some((d) => d.prompt)) return "typed";
     if (states.includes("in_use")) return "in_use";
     if (documents.length !== frames.length || states.includes("unknown")) return "unknown";
@@ -759,7 +760,7 @@ async function tryClose(
     if (decision) return decision;
     if (page.isClosed() || page.url() !== tab.address) return "changed";
     if (changed || signal.aborted || manager.tabOf(page)) return "unknown";
-    if (transfers.get(page)?.size) return "transfer";
+    if (transferring()) return "transfer";
     await page.close();
     return null;
   } catch {
