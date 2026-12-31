@@ -1,5 +1,4 @@
 import { closedToAgents, hiddenTab } from "../screens/closed-tabs.ts";
-import { rm } from "node:fs/promises";
 import path from "node:path";
 import type {
   BrowserContext,
@@ -17,7 +16,7 @@ import { isStreamingMime, isTextualMime } from "../shared/mime.ts";
 import type { ProfileSettings } from "./profile-settings.ts";
 import { logEvent } from "../log/logger.ts";
 import { ignoreRequest } from "./network.ts";
-import { downloadFolder, reserveDownload } from "./downloads.ts";
+import { downloadFolder, reserveDownload, saveDownload } from "./downloads.ts";
 import { consoleHookMode, openErrorChannel } from "./page-hooks.ts";
 import { answerForScript, answerLookOnly, dialogClosed, holdDialog } from "./dialogs.ts";
 import {
@@ -89,25 +88,18 @@ export function isUserDownload(tab: Pick<Tab, "owner" | "actions" | "scripts" | 
   );
 }
 
-export async function reserveFor(config: Config, tab: Tab, name: string) {
+async function folderFor(config: Config, tab: Tab) {
   const folder = await downloadFolder(config);
-  return reserveDownload(isUserDownload(tab) ? folder : path.join(folder, "agent"), name);
+  return isUserDownload(tab) ? folder : path.join(folder, "agent");
+}
+
+export async function reserveFor(config: Config, tab: Tab, name: string) {
+  return reserveDownload(await folderFor(config, tab), name);
 }
 
 export function tellSaved(tab: Tab, target: string) {
   if (!closedToAgents(tab)) return pushEvent(tab, downloadSavedEvent(target));
   if (!hiddenTab(tab)) (tab.heldDownloads ??= []).push(target);
-}
-
-async function saveDownload(host: TabHost, tab: Tab, download: Download) {
-  const target = await reserveFor(host.config, tab, download.suggestedFilename());
-  try {
-    await download.saveAs(target);
-  } catch (error) {
-    await rm(target, { force: true });
-    throw error;
-  }
-  return target;
 }
 
 const isRedirect = (response: Response) =>
@@ -198,7 +190,7 @@ export function watchTab(tab: Tab, host: TabHost) {
       void download.cancel().catch(() => undefined);
       return;
     }
-    const saving = saveDownload(host, tab, download);
+    const saving = folderFor(host.config, tab).then((folder) => saveDownload(folder, download));
     pushBounded(tab.downloads, { at: Date.now(), name: download.suggestedFilename(), saving }, 10);
     host.downloading(tab, download, saving);
     void saving

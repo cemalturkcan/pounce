@@ -1,5 +1,6 @@
 import type { BrowserContext, CDPSession, Page, Request, Download, Frame } from "playwright-core";
 import { z } from "zod";
+import { downloadFolder, saveDownload } from "../browser/downloads.ts";
 import { ACTION_TIMEOUT_MS, type BrowserManager } from "../browser/manager.ts";
 import { ownerDisplays } from "../browser/launch.ts";
 import { runCommand } from "../cli/process.ts";
@@ -7,6 +8,7 @@ import { currentPage } from "./native-tabs.ts";
 import { pageSession } from "../browser/page-session.ts";
 import { repeatUntil, withDeadline, TIMED_OUT, withTimeout } from "../shared/async.ts";
 import { parseJson, parseJsonOrThrow } from "../shared/decode.ts";
+import { logEvent } from "../log/logger.ts";
 import { ScreenError, type Answer, type RequestOf, type ScreenContext } from "./request.ts";
 
 const chromeTab = z.object({
@@ -144,7 +146,7 @@ export function watchPersonalTabs(
   const finish = (request: Request) => uploads.get(request)?.();
   context.on("requestfinished", finish);
   context.on("requestfailed", finish);
-  context.on("page", (page) => {
+  const watch = (page: Page) => {
     if (manager.tabOf(page)) return;
     void pageSession(page)
       .then(observeEdits)
@@ -162,10 +164,17 @@ export function watchPersonalTabs(
         .catch(() => undefined);
     });
     page.on("download", (download) => {
-      const done = started(page, download);
-      void download.failure().then(done, done);
+      if (manager.tabOf(page)) return;
+      void downloadFolder(manager.config)
+        .then((folder) => saveDownload(folder, download))
+        .catch(({ code }: NodeJS.ErrnoException) =>
+          logEvent("personal_download_failed", { code }, "warn"),
+        )
+        .finally(started(page, download));
     });
-  });
+  };
+  context.on("page", watch);
+  for (const page of context.pages()) watch(page);
 }
 
 export async function openPersonalTab(context: BrowserContext) {

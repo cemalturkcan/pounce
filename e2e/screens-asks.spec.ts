@@ -1046,6 +1046,19 @@ test("a download stays known after its tab and the connection until it is collec
   expect(await later.done(2)).toMatchObject({ kind: "error", code: "unknown_download" });
 });
 
+test("a finished download outlives the end of its Chrome until it is collected", async () => {
+  const { page, tab, peer } = await open();
+  await page.click("#quick");
+  const { download, path: place } = await downloaded(peer, tab, "complete");
+  await page.context().browser()?.close();
+  await peer.next((m) => m.kind === "closed" && m.tab === tab);
+  expect(await readFile(place ?? "", "utf8")).toBe("quick bytes");
+  const later = await connectPeer(harness);
+  expect(await downloaded(later, tab, "complete")).toMatchObject({ download, path: place });
+  later.send({ kind: "collect_download", id: 1, download });
+  expect(await later.done(1)).toMatchObject({ kind: "done", to: "collect_download" });
+});
+
 test("the agent hears of the owner's download when the tab is given back", async () => {
   const { page, tab, peer, take } = await open();
   await take();

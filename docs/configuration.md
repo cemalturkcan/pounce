@@ -12,7 +12,7 @@ pounce somewhere unusual.
 | Data dir   | `$XDG_DATA_HOME/pounce`, else `~/.local/share/pounce`          | Holds `profile/` (your browser), `agents-profile/` (the agents' browser), `output/`, `sites/`, `logs/`, `displays/` (X11 cookies, only while a browser with a window runs) and the daemon registry `daemon.json` |
 | Service    | `$XDG_CONFIG_HOME/systemd/user/pounce.service`                 | See [Service](#service)                                                                                                                                                                                          |
 | Socket     | `$XDG_RUNTIME_DIR/pounce/screens.sock`                         | For programs that show and use the tabs; see [screens-socket.md](screens-socket.md)                                                                                                                              |
-| Downloads  | Chrome's `download.default_directory`, else `XDG_DOWNLOAD_DIR` | From the preferences of each profile and `user-dirs.dirs`, else `~/Downloads`; agents' downloads go to its `agent` subfolder                                                                                     |
+| Downloads  | Chrome's `download.default_directory`, else `XDG_DOWNLOAD_DIR` | From the preferences of each profile and `user-dirs.dirs`, else `~/Downloads`; agents' downloads go to its `agent` subfolder, the owner's own straight into it with their name                                   |
 
 Older installs used other names. When the new folder does not exist and the old one does, the old one is used and
 nothing is moved:

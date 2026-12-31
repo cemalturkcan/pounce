@@ -1,4 +1,4 @@
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { CDPSession, Download } from "playwright-core";
 import { z } from "zod";
@@ -63,6 +63,17 @@ async function claimFree(folder: string, name: string, index: number): Promise<s
 export async function reserveDownload(folder: string, suggested: string) {
   await mkdir(folder, { recursive: true });
   return claimFree(folder, plainName(suggested), 0);
+}
+
+export async function saveDownload(folder: string, download: Download) {
+  const target = await reserveDownload(folder, download.suggestedFilename());
+  try {
+    await download.saveAs(target);
+  } catch (error) {
+    await rm(target, { force: true });
+    throw error;
+  }
+  return target;
 }
 
 export const arrivingDownloads = ({ dataDir }: Pick<Config, "dataDir">) =>

@@ -391,6 +391,9 @@ tab that cannot be closed stays shut.
 - One that is on its way when its tab closes is `broken`, without a file.
 - **Filled:** `collect_download` leaves a complete file where it lies. The agents hear of a file that came while the owner had
   the tab when it is given back, if the file is still there.
+- **Filled:** A `complete` one that nobody collected is told on after its Chrome has ended. When pounce itself ends it is told
+  no more, but its file stays at its `path`. What the owner downloads in a tab of their own is no `download` here; it goes to
+  their download folder.
 
 ## A copy as a picture
 
@@ -471,4 +474,4 @@ was not sent yet is not closed when the owner says stop. Without a running brows
 No tab is opened, closed or given back by it. Turp connects again, reads `tabs` and compares; what it wants to watch, hear and
 expect it says anew. An `input` or another request without an answer is not sent again.
 
-When pounce itself ends, all of this is gone with its browsers, and `tabs` is empty at the next start.
+When pounce itself ends, all of this is gone with its browsers, but the files of complete downloads, and `tabs` is empty at the next start.

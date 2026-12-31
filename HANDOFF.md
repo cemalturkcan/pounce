@@ -60,7 +60,8 @@ the service (`systemctl --user cat <unit>` shows all three), `REPO` a clone with
      (if not, `journalctl --user -u UNIT` has a line `pounce runs without its screens socket` with the folder that is open to others);
    - a job of Turp opens a public page: its tab shows live in Turp, and no window, focus or sound came to the desktop;
    - the owner takes that tab, clicks and gives it back;
-   - `navigate` with `browser: "owner"` to a site they are signed in to shows them signed in, and the desktop stays as it was.
+   - `navigate` with `browser: "owner"` to a site they are signed in to shows them signed in, and the desktop stays as it was;
+   - the owner downloads a file in a tab of their own: it is in their download folder with its real name.
 6. **Then** copy `skills/pounce/SKILL.md` to where the agents read it, and have every agent connect anew: the list of tools changed.
 7. **On a fault put the old folder back:**
    ```sh
@@ -126,7 +127,7 @@ one case looked at, the capture inside a tab with cookies of its own did not sta
   close picture is taken by the protocol too, because Playwright enlarges only with another `devicePixelRatio`.
 - **Recording** (`src/browser/recording.ts`) records a tab to mp4 through the system ffmpeg.
 - **Downloads** (`src/browser/tab-watch.ts`, `src/browser/downloads.ts`) go to the folder set in Chrome, those of agents to
-  `agent` below it. Names are claimed with an exclusive create and numbered like Chrome (`name (1).ext`).
+  `agent` below it. Those of the owner's own tabs, which no tool sees, are saved by `src/screens/owner-tabs.ts`. Names are claimed with an exclusive create and numbered like Chrome (`name (1).ext`).
 - **Scripts.** `run_script` runs each script, foreground or background, in its own worker thread (src/script/worker.ts); src/script/host.ts is the main-thread side and src/script/wire.ts the shared message and value encoding. Calls on browser objects block the worker on an `Atomics.wait` while the main thread runs them on the real Playwright object, so synchronous methods (locator chains, `url()`, `on()`) stay synchronous; a call that returns a promise answers with a pending id that is settled by a later message. Class instances come back as handles (released when the worker's proxy is collected, counted so a handle sent again in flight survives), plain data as structured-clone copies, and functions the script passes become callbacks the main thread invokes in the worker (functions given to `evaluate`, `$eval`, `addInitScript` and `waitForFunction` are sent as source). On timeout or cancel the host aborts the script's `signal`, waits up to 200 ms for its listeners, then terminates the worker and removes what the script registered.
 
 ## Deferred, with reasons

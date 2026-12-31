@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -77,6 +77,20 @@ test("agents keep a sign-in across jobs and a daemon restart", async () => {
   expect(await ok(after, "evaluate", { tab: later, expression: "document.cookie" })).toContain(
     "session=active",
   );
+  await stopDaemon(next);
+});
+
+test("the file of a download nobody collected is still there after a daemon restart", async () => {
+  const dataDir = path.join(workDir, "restart-download");
+  const settings = { HOME: dataDir, XDG_CONFIG_HOME: path.join(dataDir, "config") };
+  const first = await startDaemon(dataDir, settings);
+  const client = await connect(first);
+  const saved = await ok(client, "navigate", { url: `${fixture.url}/download` });
+  const file = /^Downloaded .* to (.+)$/m.exec(saved)?.[1] ?? "";
+  await stopDaemon(first);
+  const next = await startDaemon(dataDir, settings);
+  await ok(await connect(next), "navigate", { url: fixture.url });
+  expect(await readFile(file, "utf8")).toBe("a,b\n1,2\n");
   await stopDaemon(next);
 });
 
