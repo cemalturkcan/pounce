@@ -1,4 +1,9 @@
-import { watchPersonalTabs, openAccountTab, openPersonalTab } from "../screens/owner-tabs.ts";
+import {
+  personalSaves,
+  watchPersonalTabs,
+  openAccountTab,
+  openPersonalTab,
+} from "../screens/owner-tabs.ts";
 import { hasOtherWindow, nativeTab } from "../screens/window.ts";
 import {
   closedToAgents,
@@ -210,12 +215,14 @@ export class BrowserManager {
 
   async ensurePersonalContext() {
     const life = this.lives.owner;
+    if (life.context) await this.endWithoutWindows(life.context, life);
     life.starting ??= this.launchLogged(life);
     return life.starting;
   }
 
   async ensureContext(name: BrowserName = this.active.getStore()?.name ?? "agents") {
     const life = this.lives[name];
+    if (life.context) await this.endWithoutWindows(life.context, life);
     life.checkWindow();
     life.starting ??= this.launchLogged(life);
     return life.starting;
@@ -305,10 +312,14 @@ export class BrowserManager {
       await context.addInitScript(stopPopupDocument);
       const session = await this.browserCDPSession(browser);
       await guardDocuments(session, (id) => this.listTabs().find((tab) => tab.targetId === id));
-      const account = life.windowClosed ? undefined : await ownerWindow(context, session);
-      life.windowId = account?.windowId;
-      session.on("Target.targetDestroyed", ({ targetId }) => {
-        if (targetId === account?.targetId) life.windowClosed = true;
+      const account = await ownerWindow(context, session);
+      life.windowId = account.windowId;
+      const closed = () =>
+        void Promise.all(personalSaves(context)).then(() => this.endWithoutWindows(context, life));
+      session.on("Target.targetDestroyed", closed);
+      account.keeper.once("close", () => {
+        life.windowClosed = true;
+        closed();
       });
       context.on("page", (page) => {
         if (this.openingBehind.has(page.url())) this.adopt(page, life);
@@ -332,6 +343,29 @@ export class BrowserManager {
     await this.watchOpenedTargets(context).catch((cause: unknown) =>
       logEvent("target_watch_failed", { error: messageOf(cause) }, "warn"),
     );
+  }
+
+  private async endWithoutWindows(context: BrowserContext, life: BrowserLife) {
+    if (!life.ending && (await this.hasNoWindows(context, life)))
+      life.ending ??= context
+        .close()
+        .catch(() => undefined)
+        .finally(() => {
+          life.ending = undefined;
+        });
+    await life.ending;
+  }
+
+  private async hasNoWindows(context: BrowserContext, life: BrowserLife) {
+    const browser = context.browser();
+    if (!browser || !life.windowClosed || personalSaves(context).length) return false;
+    try {
+      const session = await this.browserCDPSession(browser);
+      const { targetInfos } = await session.send("Target.getTargets");
+      return life.context === context && targetInfos.every(({ type }) => type !== "page");
+    } catch {
+      return false;
+    }
   }
 
   private async watchOpenedTargets(context: BrowserContext) {
@@ -383,7 +417,8 @@ export class BrowserManager {
     for (const [id, parent] of this.pendingOpeners)
       if (parent.browser === life.name) this.pendingOpeners.delete(id);
     if (life.name === "agents") this.cookies.clear();
-    if (this.shuttingDown) logEvent("browser_closed", { browser: life.name, reason: "shutdown" });
+    const reason = life.ending ? "windows_closed" : this.shuttingDown ? "shutdown" : undefined;
+    if (reason) logEvent("browser_closed", { browser: life.name, reason });
     else
       logEvent(
         "browser_closed",
@@ -394,7 +429,7 @@ export class BrowserManager {
     life.starting = undefined;
     life.windowId = undefined;
     life.groups = new BrowsingGroups();
-    if (this.shuttingDown) life.windowClosed = false;
+    life.windowClosed = false;
     for (const tab of this.tabs.values())
       if (tab.browser === life.name) this.onClose(tab, "browser_ended");
   }

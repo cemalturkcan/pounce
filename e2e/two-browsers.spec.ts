@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import type { BrowserContext } from "playwright-core";
-import { repeatUntil } from "../src/shared/async.ts";
+import { inSequence, repeatUntil } from "../src/shared/async.ts";
 import { startMcpHarness, type McpHarness } from "../tests/mcpHarness.ts";
 import { startFixture, type Fixture } from "./fixture.ts";
 import { openedTab } from "./tools-harness.ts";
@@ -551,6 +551,7 @@ test("the agents' window stays open after ending a session, but will not reopen 
     const context = tab.page.context();
     await manager.endTabsOf("first");
     expect(context.pages()).toHaveLength(1);
+    await openPersonal(manager);
     await context.pages()[0]!.close();
     const refused = await isolated.call("navigate", { browser: "owner", url: publicSite });
     expect(refused.text).toContain("window was closed");
@@ -558,6 +559,44 @@ test("the agents' window stays open after ending a session, but will not reopen 
     await isolated.close();
   }
 });
+
+async function openPersonal(manager: McpHarness["deps"]["manager"]) {
+  const context = await manager.ensurePersonalContext();
+  await manager.openForUser("about:blank");
+  return context;
+}
+
+const quits = {
+  "quits it": async (context: BrowserContext) => {
+    const session = await context.browser()?.newBrowserCDPSession();
+    void session?.send("Browser.close").catch(() => undefined);
+  },
+  "closes all windows": (context: BrowserContext) =>
+    Promise.all(context.pages().map((page) => page.close())),
+  "closes the agents' window, then their own": (context: BrowserContext) =>
+    inSequence(context.pages(), (page) => page.close()),
+  "closes their own window, then the agents'": (context: BrowserContext) =>
+    inSequence(context.pages().toReversed(), (page) => page.close()),
+};
+
+test.each(Object.entries(quits))(
+  "the owner's browser serves agents and owner again after the owner %s",
+  async (_what, quit) => {
+    const isolated = await startMcpHarness({ name: "quit-owner" });
+    try {
+      const { manager } = isolated.deps;
+      await manager.openTab("first", "owner");
+      const context = await openPersonal(manager);
+      const ended = context.waitForEvent("close", { timeout: 20_000 });
+      await quit(context);
+      await ended;
+      expect(await openPersonal(manager)).not.toBe(context);
+      expect((await manager.openTab("second", "owner")).browser).toBe("owner");
+    } finally {
+      await isolated.close();
+    }
+  },
+);
 
 async function processOf(context: BrowserContext) {
   const session = await context.browser()?.newBrowserCDPSession();
@@ -582,16 +621,57 @@ test("a crash of the owner's browser does not count as a closed window", async (
   }
 });
 
-test("a window closed before a crash stays closed", async () => {
+test("the owner's browser ends with the agents' window when it is the only one", async () => {
+  const isolated = await startMcpHarness({ name: "only-window" });
+  try {
+    const { manager } = isolated.deps;
+    const { page } = await manager.openTab("first", "owner");
+    const context = page.context();
+    const ended = context.waitForEvent("close", { timeout: 20_000 });
+    await inSequence(context.pages(), (open) => open.close());
+    await ended;
+    expect((await manager.openTab("second", "owner")).browser).toBe("owner");
+  } finally {
+    await isolated.close();
+  }
+});
+
+test("a sleeping tab of the owner keeps their browser when the agents' window closes", async () => {
+  const isolated = await startMcpHarness({ name: "sleeping-tab" });
+  try {
+    const { manager } = isolated.deps;
+    const context = await openPersonal(manager);
+    const personal = context.pages().at(-1);
+    const bookmarks = await context.newPage();
+    await bookmarks.goto("chrome://bookmarks/");
+    const asleep = personal?.waitForEvent("close");
+    const session = await context.newCDPSession(bookmarks);
+    await session.send("Runtime.evaluate", {
+      awaitPromise: true,
+      expression: `chrome.tabs.query({}).then(tabs => Promise.all(tabs
+        .filter(tab => tab.url === "about:blank").map(tab => chrome.tabs.discard(tab.id))))`,
+    });
+    await asleep;
+    await inSequence(context.pages(), (page) => page.close());
+    await expect(manager.openTab("first", "owner")).rejects.toThrow("window was closed");
+    expect(await openPersonal(manager)).toBe(context);
+  } finally {
+    await isolated.close();
+  }
+});
+
+test("a window closed before a crash is open again after it", async () => {
   const isolated = await startMcpHarness({ name: "closed-then-crash" });
   try {
     const { manager } = isolated.deps;
     const context = await manager.ensureContext("owner");
+    await openPersonal(manager);
     await context.pages()[0]?.close();
+    await expect(manager.openTab("first", "owner")).rejects.toThrow("window was closed");
     const ended = context.waitForEvent("close");
     process.kill(await processOf(context), "SIGKILL");
     await ended;
-    await expect(manager.openTab("first", "owner")).rejects.toThrow("window was closed");
+    expect((await manager.openTab("first", "owner")).browser).toBe("owner");
   } finally {
     await isolated.close();
   }
@@ -671,7 +751,5 @@ test("agents' tabs keep running if the owner closes the browser", async () => {
   expect(await mcp.ok("evaluate", { tab, expression: "document.title" })).toContain(
     "Fixture Article",
   );
-  expect((await mcp.call("navigate", { url: publicSite, browser: "owner" })).text).toContain(
-    "window was closed",
-  );
+  expect(openedTab(await mcp.ok("navigate", { url: publicSite, browser: "owner" }))).not.toBe(tab);
 });

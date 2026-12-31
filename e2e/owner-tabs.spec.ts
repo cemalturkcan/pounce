@@ -456,12 +456,10 @@ test("a native personal tab opened by hand never becomes a screen", async () => 
   }
 });
 
-test("open starts a new owner browser after it was shut down without reviving agent access", async () => {
+test("open starts a new owner browser after it was shut down, and agents can use it again", async () => {
   await harness.deps.manager.ownerContext?.close();
   const page = await open("back");
   expect((await list()).map((t) => t.title)).toEqual(["back"]);
-  expect(
-    (await harness.call("navigate", { url: "https://192.0.2.10/", browser: "owner" })).text,
-  ).toContain("window was closed");
+  expect((await harness.deps.manager.openTab("stdio", "owner")).browser).toBe("owner");
   await page.close();
 });

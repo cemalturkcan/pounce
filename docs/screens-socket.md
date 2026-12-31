@@ -113,7 +113,9 @@ A tab:
   The owner's browser accepts public HTTP(S) pages only. The caller must identify a public page made by agents or for
   tests with `self_made: true`; a public URL alone does not say who made it. Local addresses and non-web URLs are
   refused independently of that field. Only `owner_open` bypasses this rule. Closing the agents' window from outside
-  stops further agent opens there until the server restarts; a crash of that browser does not count as closing. Pages keep their native popup handles and opener relationships.
+  stops further agent opens there for as long as this browser runs. It ends when it is quit, crashes, or its last window closes, whichever
+  window that is, and the next `navigate` or `owner_open` starts it anew with a window for the agents. A file the owner is still
+  loading holds that end back until it is there. Pages keep their native popup handles and opener relationships.
   Agent actions must not take desktop focus; a click by the owner keeps Chrome's own window behavior.
 - **Filled:** On Hyprland the owner browser runs natively on Wayland. A runtime rule specific to this Chrome launch
   puts its windows and popups on a silent special workspace, named after its unique pounce class. The current workspace

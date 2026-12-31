@@ -19,6 +19,7 @@ export class BrowserLife {
   starting?: Promise<BrowserContext>;
   launches = 0;
   windowClosed = false;
+  ending?: Promise<void>;
   windowId?: number;
   groups = new BrowsingGroups();
   readonly otherProfileDir: string;
@@ -34,6 +35,7 @@ export class BrowserLife {
     if (this.windowClosed)
       throw new ToolError(
         "The agents' window was closed in the owner's browser. It will not be reopened automatically.",
+        "Use the agents' browser, or tell the user what needs their sign-ins: once they have closed all windows of that browser, the next navigate opens it anew.",
       );
   }
 }

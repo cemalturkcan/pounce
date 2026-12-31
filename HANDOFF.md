@@ -82,15 +82,16 @@ stand-in browser only, where Chrome stayed; the tools now refuse to set a page i
 
 ## Checked
 
-On Bun 1.5.0 with Chrome: `bun run check` passes, 2134 unit and 2269 e2e tests, 8 skipped; `WEB_AGENT_ENGINE=playwright bun run
-test:e2e` passes, 2232 tests, 45 skipped. The skipped ones are cases that only the other engine has. Every sample of
+On Bun 1.5.0 with Chrome: format, lint, types and 2150 unit tests pass, and so do 2702 e2e tests, run file by file, 8 skipped. One of
+them, the time that reads through a ref may take, failed once on a busy machine and passed when its file ran again. The skipped
+ones are cases that only the other engine has. Every sample of
 `tests/screens-socket` was sent to a running pounce or provoked from it, but `not_there_yet`, which it never says.
 
-These numbers and the measurements below are from before the last repairs (scripts and frames in the owner's browser, display
-cookies, hanging pages, early dialogs, copies). After them the 2135 unit tests pass, and so did each e2e file that touches the changed
-parts, among them all of the socket and of the two browsers; the whole e2e suite was not run again.
+`WEB_AGENT_ENGINE=playwright bun run test:e2e` passed with 2232 tests, 45 skipped, and the measurements below were taken, before the last
+repairs (scripts and frames in the owner's browser, display cookies, hanging pages, early dialogs, copies, the owner's downloads,
+`handoff` by session, the end of the owner's browser); neither was repeated.
 
-The specs of `main`, unchanged, against this code: 1379 pass and 189 fail, each through one of the differences listed above; the
+The specs of `main`, unchanged, against this code: 1376 pass and 190 fail, each through one of the differences listed above; the
 same specs in this branch are changed for exactly those. The switch and the way back were rehearsed with a stand-in service and
 data folder: production packages, `healthz`, socket, one tab, then the old tree on the saved data.
 

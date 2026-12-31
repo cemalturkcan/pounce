@@ -176,7 +176,7 @@ export async function ownerWindow(context: BrowserContext, session: CDPSession) 
   ]);
   const { windowId } = await session.send("Browser.getWindowForTarget", { targetId });
   await session.send("Browser.setWindowBounds", { windowId, bounds: { windowState: "minimized" } });
-  return { keeper, windowId, targetId };
+  return { keeper, windowId };
 }
 
 const X_INTERN_ATOM = 16;

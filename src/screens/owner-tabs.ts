@@ -131,9 +131,10 @@ function started(page: Page, item: Request | Download) {
 export function watchPersonalTabs(
   context: BrowserContext,
   manager: BrowserManager,
-  account?: { windowId: number; keeper: Page },
+  account: { windowId: number; keeper: Page },
 ) {
-  contexts.set(context, new PersonalBrowser(context, account?.windowId, account?.keeper));
+  const personal = new PersonalBrowser(context, account.windowId, account.keeper);
+  contexts.set(context, personal);
   const uploads = new WeakMap<Request, () => void>();
   context.on("request", (request) => {
     if (request.serviceWorker() || ["GET", "HEAD", "OPTIONS"].includes(request.method())) return;
@@ -165,12 +166,14 @@ export function watchPersonalTabs(
     });
     page.on("download", (download) => {
       if (manager.tabOf(page)) return;
-      void downloadFolder(manager.config)
+      const saving = downloadFolder(manager.config)
         .then((folder) => saveDownload(folder, download))
         .catch(({ code }: NodeJS.ErrnoException) =>
           logEvent("personal_download_failed", { code }, "warn"),
         )
+        .finally(() => personal.saving.delete(saving))
         .finally(started(page, download));
+      personal.saving.add(saving);
     });
   };
   context.on("page", watch);
@@ -182,6 +185,10 @@ export async function openPersonalTab(context: BrowserContext) {
   if (!state) throw ended();
   return state.newTab();
 }
+
+export const personalSaves = (context: BrowserContext) => [
+  ...(contexts.get(context)?.saving ?? []),
+];
 
 export async function lendWindow(page: Page) {
   await contexts.get(page.context())?.lend(page);
@@ -211,11 +218,12 @@ const clientsSchema = z.array(
 );
 class PersonalBrowser {
   private readonly context: BrowserContext;
-  private readonly keeper?: Page;
-  private readonly accountWindow?: number;
+  private readonly keeper: Page;
+  private readonly accountWindow: number;
   readonly last = new Map<string, Listed>();
+  readonly saving = new Set<Promise<unknown>>();
   control?: ReturnType<typeof controls>;
-  constructor(context: BrowserContext, accountWindow?: number, keeper?: Page) {
+  constructor(context: BrowserContext, accountWindow: number, keeper: Page) {
     this.context = context;
     this.accountWindow = accountWindow;
     this.keeper = keeper;

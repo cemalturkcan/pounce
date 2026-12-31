@@ -3,7 +3,7 @@ import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Page } from "playwright-core";
 import type { Config } from "../src/config/config.ts";
-import { repeatUntil } from "../src/shared/async.ts";
+import { inSequence, repeatUntil } from "../src/shared/async.ts";
 import { useMcpHarness } from "../tests/mcpHarness.ts";
 import { type Fixture, startFixture } from "./fixture.ts";
 import { connectPeer, serveScreens } from "./screens-peer.ts";
@@ -181,4 +181,47 @@ test("a download in an agent tab lands in the agent subfolder of the download fo
     /download saved to (.+)$/m.exec(text)?.[1] ??
     /download saved to (.+)$/m.exec(await mcp.ok("press", { tab, key: "Shift" }))?.[1];
   expect(reported).toBe(path.join(chosenFolder(mcp.config), "agent", "report.csv"));
+});
+
+test("the owner's browser ends with its last window once the file they are loading is there", async () => {
+  const rest = Promise.withResolvers<void>();
+  const half = "one, ".repeat(1000);
+  const files = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: ({ url }) =>
+      url.endsWith("/slow.txt")
+        ? new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.enqueue(half);
+                void rest.promise.then(() => {
+                  controller.enqueue("two");
+                  controller.close();
+                });
+              },
+            }),
+            {
+              headers: {
+                "content-disposition": "attachment",
+                "content-type": "application/octet-stream",
+              },
+            },
+          )
+        : new Response("<a href='/slow.txt'>Slow</a>", {
+            headers: { "content-type": "text/html" },
+          }),
+  });
+  try {
+    const page = await personalPage(files.url.href);
+    const context = page.context();
+    await Promise.all([page.waitForEvent("download"), page.click("a")]);
+    const ended = context.waitForEvent("close", { timeout: 20_000 });
+    await inSequence(context.pages(), (open) => open.close());
+    rest.resolve();
+    await ended;
+    expect(await contentSoon(path.join(chosenFolder(mcp.config), "slow.txt"))).toBe(`${half}two`);
+  } finally {
+    await files.stop(true);
+  }
 });
