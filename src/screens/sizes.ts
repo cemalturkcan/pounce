@@ -31,7 +31,7 @@ export async function sizes(context: ScreenContext, request: RequestOf<"fit">): 
     const disconnected = () => void unfit(screens, tab).catch(() => undefined);
     forgetFit.set(tab, () => signal.removeEventListener("abort", disconnected));
     signal.addEventListener("abort", disconnected, { once: true });
-    await resize(screens, tab, size);
+    await unlessDialog(tab, resize(screens, tab, size));
   } else await unfit(screens, tab);
   return { message: { kind: "done", to: "fit", id } };
 }
