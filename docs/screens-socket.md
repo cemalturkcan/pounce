@@ -53,7 +53,11 @@ request is answered once, with `done` or `error`, both with its `id`. `to` in `d
 
 - **A state counts once it is confirmed.** What a request changes is told first, to everybody, and then confirmed:
   `changed` or `closed` comes before its `done`.
-- Requests for one tab are carried out in the order in which they came. Only `give`, `take` and `close` pass a `take` that
+- Requests for one tab are carried out in the order in which they came. **Filled:** Moves of the pointer and turns of the wheel
+  on a page are handed to the browser as they come, without waiting for the page to take the ones before, so a page that is
+  busy gets them joined and a press behind them goes out at once. What follows a press, a key or a text waits until the page
+  has taken it. On a window, moves that still wait are replaced by the newest and turns are added up; each request
+  is answered. Only `give`, `take` and `close` pass a `take` that
   still waits. **Filled:** A `close` passes every request of its tab that still runs or waits, such as a `give` or a
   `copy` in a page that hangs: the one that runs is `cancelled`, and those behind it find the tab closed. The mark of a
   `secret` stays. The answer to a dialog passes them too, because the page does nothing else until it has it.
@@ -200,7 +204,9 @@ A tab:
   the browser gives none; `protected`, the browser does not let it be captured. The next picture ends it.
 - **Filled:** A width asks for a JPEG thumbnail. An explicit `whole` or a new watch also refreshes a still page.
   Requests for one view keep their order across tabs. Its number starts over on replacement. When PNG takes
-  longer than the gap between changes, the page switches to JPEG until it is still for that long.
+  longer than the gap between changes, the page switches to JPEG until it has stood still for 200 ms.
+- **Filled:** An unscaled page that keeps moving gives a picture about every 30 ms, so that coding them leaves room for the
+  page itself. Once it stands still it is captured anew: the last picture is whole, and the page as it stands.
 - **Filled:** H.264 has even sides only. For a page with an odd one the video has one px more at the right or the bottom,
   without scaling, and `width` and `height` say how much of it is the page. The rest is not to be drawn.
 - **Filled:** A socket that has not drained gets a fresh whole picture after the drain, not a queue of old ones.

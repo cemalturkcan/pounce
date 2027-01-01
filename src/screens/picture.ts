@@ -54,6 +54,12 @@ type Captured = {
 };
 type Output = Watch["format"] | number;
 
+const QUICK_MS = 100;
+const QUICK_IN_A_ROW = 3;
+const LARGE_GAP_MS = 30;
+const SMALL_GAP_MS = 250;
+const STILL_MS = 200;
+
 function jpeg(capture: Captured) {
   if (capture.format === "jpeg") return capture.bytes;
   return (capture.jpeg ??= new Bun.Image(capture.bytes)
@@ -69,10 +75,13 @@ class Source {
   private session?: CDPSession;
   private timer?: NodeJS.Timeout;
   private latest?: Captured;
-  private mode?: Output;
+  private mode?: { format: "png" | "jpeg"; maxWidth?: number };
   private busy = false;
-  private behind = 0;
-  private catchUp?: NodeJS.Timeout;
+  private quick = 0;
+  private moving = false;
+  private behind = false;
+  private rest?: NodeJS.Timeout;
+  private acknowledged = 0;
   private starting = false;
 
   private readonly surface: Watch["surface"];
@@ -130,28 +139,66 @@ class Source {
       return;
     }
     const watches = [...this.views].map((v) => v.watch);
-    const format = !this.behind && watches.some((w) => w.format === "png") ? "png" : "jpeg";
-    let maxWidth: number | undefined = 0;
-    for (const { width } of watches) {
-      if (width === null) {
-        maxWidth = undefined;
-        break;
-      }
-      maxWidth = Math.max(maxWidth, width);
-    }
-    const mode = maxWidth ?? format;
-    if (this.mode === mode) return;
-    const previous = this.mode;
-    this.mode = mode;
+    const sharp = !this.behind && this.isLarge() && watches.some((w) => w.format === "png");
+    const format = sharp ? "png" : "jpeg";
+    const maxWidth = this.isLarge() ? undefined : Math.max(...watches.map((w) => w.width ?? 0));
+    if (this.mode?.format === format && this.mode.maxWidth === maxWidth) return;
+    this.mode = { format, maxWidth };
     this.latest = undefined;
-    if (previous) void session.send("Page.stopScreencast").catch(() => undefined);
+    this.capture();
+  }
+
+  private capture() {
+    const { session, mode } = this;
+    if (!session || !mode) return;
+    void session.send("Page.stopScreencast").catch(() => undefined);
     void session
-      .send("Page.startScreencast", { format, quality: JPEG_QUALITY, maxWidth })
+      .send("Page.startScreencast", { ...mode, quality: JPEG_QUALITY })
       .catch((cause: Error) => this.silent(cause));
   }
 
+  private isLarge() {
+    return [...this.views].some((v) => v.watch.width === null);
+  }
+
+  private acknowledge(sessionId: number) {
+    const gap = this.isLarge() ? LARGE_GAP_MS : SMALL_GAP_MS;
+    const wait = this.moving ? this.acknowledged + gap - performance.now() : 0;
+    this.acknowledged = performance.now() + Math.max(0, wait);
+    const send = () =>
+      void this.session?.send("Page.screencastFrameAck", { sessionId }).catch(() => undefined);
+    if (wait > 0) setTimeout(send, wait);
+    else send();
+  }
+
+  private moved(since: number, lag: number) {
+    this.quick = since < QUICK_MS ? this.quick + 1 : 0;
+    if (!this.moving && this.quick < QUICK_IN_A_ROW) return;
+    this.moving = true;
+    clearTimeout(this.rest);
+    this.rest = setTimeout(
+      () => {
+        const { mode } = this;
+        this.stands();
+        this.configure();
+        if (this.mode === mode) this.capture();
+      },
+      this.isLarge() ? STILL_MS : 2 * SMALL_GAP_MS,
+    );
+    if (this.mode?.format !== "png" || lag <= Math.max(since, LARGE_GAP_MS)) return;
+    this.behind = true;
+    this.configure();
+  }
+
+  private stands() {
+    clearTimeout(this.rest);
+    this.moving = false;
+    this.behind = false;
+    this.quick = 0;
+  }
+
   private readonly received = ({ data, metadata, sessionId }: ScreencastFrame) => {
-    void this.session?.send("Page.screencastFrameAck", { sessionId }).catch(() => undefined);
+    this.acknowledge(sessionId);
     const document = this.tab.screen?.document;
     const at = metadata.timestamp === undefined ? Date.now() : metadata.timestamp * 1000;
     if (!document || !this.views.size || at < (this.tab.documentAt ?? 0)) return;
@@ -162,21 +209,7 @@ class Source {
     if (last?.document === document && (at < last.at || last.bytes.equals(bytes))) return;
     this.latest = { bytes, format, document, at };
     this.schedule();
-    if (last?.document === document && format === "png" && this.mode === "png") {
-      const interval = at - last.at;
-      const lag = Date.now() - at;
-      if (interval > 0 && lag > interval) {
-        this.behind = lag;
-        this.configure();
-      }
-    }
-    if (this.behind) {
-      clearTimeout(this.catchUp);
-      this.catchUp = setTimeout(() => {
-        this.behind = 0;
-        this.configure();
-      }, this.behind);
-    }
+    this.moved(last?.document === document ? at - last.at : Infinity, Date.now() - at);
   };
 
   private readonly close = () => {
@@ -187,8 +220,7 @@ class Source {
     if (views === this.views) {
       this.latest = undefined;
       this.mode = undefined;
-      clearTimeout(this.catchUp);
-      this.behind = 0;
+      this.stands();
       this.video.close();
     }
     for (const view of views) {
@@ -219,7 +251,7 @@ class Source {
     if (![...this.views].some((v) => v.watch.format === "h264")) this.video.close();
     if (this.views.size) return this.configure();
     clearTimeout(this.timer);
-    clearTimeout(this.catchUp);
+    this.stands();
     this.window?.stop();
     if (sources[this.surface].get(this.tab) === this) sources[this.surface].delete(this.tab);
     this.tab.page.off("close", this.close);

@@ -129,6 +129,9 @@ one case looked at, the capture inside a tab with cookies of its own did not sta
   opens something. The cookies of both displays, and the names of what a killed pounce would leave behind, are files in
   `DATA/displays` (`src/browser/displays.ts`); the next start of the browser clears them. Every tab of an agent in the shared cookies has a window of its job, and local cookies have a window of
   their own.
+- **Pages of the agents' browser are composed in memory** (`--disable-gpu-compositing`, `src/browser/launch.ts`). On Xvfb a
+  graphics card sends every picture back through the X socket. That cost a whole core and delayed the live pictures, and
+  with the NVIDIA video library a film stood still in them. WebGL goes on using the card.
 - **What the owner's browser opens** (`src/browser/guard-documents.ts`). Every document request is paused and traced through its
   frame and its openers to a tab; local addresses fail for the agents' tabs only. A frame that no page claims is stopped.
   The search (`src/browser/target-families.ts`) also serves the agents' browser, where a page with the shared cookies gets no local

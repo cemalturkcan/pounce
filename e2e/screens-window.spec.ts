@@ -5,10 +5,15 @@ import { inSequence } from "../src/shared/async.ts";
 import { useMcpHarness } from "../tests/mcpHarness.ts";
 import { connectPeer, serveScreens, takeTab, type Peer } from "./screens-peer.ts";
 
-const harness = useMcpHarness({ name: "window", env: { WEB_AGENT_HEADLESS: "false" } });
+const GRAPHICS = "__GLX_VENDOR_LIBRARY_NAME";
+const harness = useMcpHarness({
+  name: "window",
+  env: { WEB_AGENT_HEADLESS: "false" },
+});
 let stop: (() => void) | undefined;
 let peer: Peer;
 beforeAll(async () => {
+  process.env[GRAPHICS] = "nvidia";
   stop = await serveScreens(harness);
 });
 afterEach(async () => {
@@ -21,7 +26,10 @@ afterEach(async () => {
       .map((t) => manager.closeTab(t.id, { reason: "turp" })),
   );
 });
-afterAll(() => stop?.());
+afterAll(() => {
+  delete process.env[GRAPHICS];
+  stop?.();
+});
 
 async function open(title: string, owner = "stdio") {
   const tab = await harness.deps.manager.openTab(owner);
@@ -69,6 +77,14 @@ test("the panel watches the window including Chrome's own controls", async () =>
   const frame = await peer.next((m) => m.kind === "picture" || m.kind === "silent");
   if (frame.kind !== "picture") throw new Error("No picture");
   expect(frame.height).toBeGreaterThan(await tab.page.evaluate(() => innerHeight));
+});
+
+test("the agents' browser composes its pages in memory, whatever graphics card the desktop names", async () => {
+  peer = await connectPeer(harness);
+  const context = await harness.deps.manager.ensureContext();
+  const session = await context.browser()?.newBrowserCDPSession();
+  const info = await session?.send("SystemInfo.getInfo");
+  expect(info?.gpu.featureStatus).toMatchObject({ gpu_compositing: "disabled_software" });
 });
 
 import type { Tab } from "../src/browser/tab.ts";
@@ -138,6 +154,25 @@ async function active(tab: Tab) {
     (t) => t.target === tab.targetId && t.focused && t.active,
   );
 }
+
+test("what waits for the window is joined, and each request of it is answered", async () => {
+  peer = await connectPeer(harness);
+  const tab = await open("Turning");
+  await tab.page.evaluate(() => {
+    let turned = 0;
+    window.addEventListener("wheel", (ev) => {
+      turned += Math.sign(ev.deltaY);
+      document.title = String(turned);
+    });
+  });
+  const { send } = await held(tab);
+  const wheel = { type: "wheel", x: 0.5, y: 0.6, deltaX: 0, deltaY: 10, modifiers: [] } as const;
+  const turns = Array.from({ length: 12 }, () => send({ ...wheel, modifiers: [] }));
+  const answers = await inSequence(turns, (id) => peer.done(id));
+  expect(answers.map(({ kind }) => kind)).toEqual(turns.map(() => "done"));
+  await tab.page.waitForFunction(() => Number(document.title) > 0);
+  expect(Number(await tab.page.title())).toBeLessThan(turns.length);
+});
 
 test("pressing another agent's tab stops input until the next hold", async () => {
   peer = await connectPeer(harness);

@@ -269,7 +269,10 @@ async function displayFor(
   const agents = name === "agents" ? await virtualDisplay(folder) : undefined;
   const { display, authority, stop } = agents ?? (await backgroundDisplay(env, folder, acting));
   delete env.WAYLAND_DISPLAY;
-  if (name === "agents") delete env.HYPRLAND_INSTANCE_SIGNATURE;
+  if (name === "agents") {
+    delete env.HYPRLAND_INSTANCE_SIGNATURE;
+    args.push("--disable-gpu-compositing");
+  }
   if (authority) env.XAUTHORITY = authority;
   env.DISPLAY = display;
   env.XDG_SESSION_TYPE = "x11";

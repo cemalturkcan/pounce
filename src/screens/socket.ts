@@ -81,10 +81,38 @@ type Queued = {
   context: ScreenContext;
   request: Request;
   passed: AbortController;
-  earlierFits?: number[];
+  earlier: number[];
   before?: Promise<void>;
   finish?: () => void;
+  work?: Promise<void>;
 };
+
+type Input = Extract<Request, { kind: "input" }>;
+
+const isMove = ({ action }: Input) => action.type === "pointer" && action.phase === "move";
+
+const letsOthersPass = (request: Request) =>
+  request.kind === "input" &&
+  request.surface === "page" &&
+  (isMove(request) || request.action.type === "wheel");
+
+function joinedInput(before: Input, next: Input): Input | undefined {
+  if (next.surface !== "window" || before.surface !== "window") return;
+  if (before.hold !== next.hold || before.document !== next.document) return;
+  if (isMove(before) && isMove(next)) return next;
+  const [first, second] = [before.action, next.action];
+  if (first.type !== "wheel" || second.type !== "wheel") return;
+  if (first.modifiers.join() !== second.modifiers.join()) return;
+  const deltaX = first.deltaX + second.deltaX;
+  const deltaY = first.deltaY + second.deltaY;
+  return { ...next, action: { ...second, deltaX, deltaY } };
+}
+
+function joined(before: Request, next: Request) {
+  if (before.kind === "input" && next.kind === "input") return joinedInput(before, next);
+  if (before.kind !== "fit" || next.kind !== "fit" || before.hold !== next.hold) return;
+  return before.size && next.size ? next : undefined;
+}
 
 function orderView(views: Map<number, Promise<void>>, view: number) {
   const before = views.get(view);
@@ -114,7 +142,7 @@ async function run(item: Queued) {
       () => new ScreenError("cancelled", "The tab is closing."),
     );
     if (done) {
-      for (const id of item.earlierFits ?? []) context.send({ ...done.message, id });
+      for (const id of item.earlier) context.send({ ...done.message, id });
       context.send(done.message, done.bytes);
     }
   } catch (cause) {
@@ -122,7 +150,7 @@ async function run(item: Queued) {
       cause instanceof ScreenError
         ? cause
         : new ScreenError("failed", "The browser could not complete this request.");
-    for (const id of item.earlierFits ?? []) context.send({ kind: "error", id, code, message });
+    for (const id of item.earlier) context.send({ kind: "error", id, code, message });
     context.send({ kind: "error", id: request.id, code, message });
   } finally {
     finish?.();
@@ -138,7 +166,7 @@ class Requests {
   private readonly pending = new Map<string, Queued[]>();
 
   queue(context: ScreenContext, request: Request, views: Map<number, Promise<void>>) {
-    const item: Queued = { context, request, passed: new AbortController() };
+    const item: Queued = { context, request, passed: new AbortController(), earlier: [] };
     if ("view" in request) Object.assign(item, orderView(views, request.view));
     if (!("tab" in request) || request.kind === "expect" || answersDialog(context, request))
       return void run(item);
@@ -146,21 +174,16 @@ class Requests {
     const line = this.pending.get(key);
     if (line) {
       const last = line.at(-1);
-      if (
-        line.length > 1 &&
-        request.kind === "fit" &&
-        request.size &&
-        last?.request.kind === "fit" &&
-        last.request.size &&
-        last.request.hold === request.hold &&
-        last.context.send === context.send
-      ) {
-        (last.earlierFits ??= []).push(last.request.id);
-        last.request = request;
+      const both =
+        last && !last.work && last.context.send === context.send && joined(last.request, request);
+      if (both) {
+        last.earlier.push(last.request.id);
+        last.request = both;
         return;
       }
       line.push(item);
       this.interrupt(key, line);
+      this.begin(line);
     } else {
       const queue = [item];
       this.pending.set(key, queue);
@@ -168,26 +191,35 @@ class Requests {
     }
   }
 
+  private begin(line: Queued[]) {
+    for (const item of line) {
+      if (item !== line[0] && item.request.kind !== "input") return;
+      item.work ??= run(item);
+      if (!letsOthersPass(item.request)) return;
+    }
+  }
+
   private interrupt(key: string, line: Queued[]) {
     const [first] = line;
     if (!first || first.request.kind === "close") return;
+    const begun = line.filter((item) => item.work);
     const taking = first.request.kind === "take";
     const passes = taking ? ["give", "take", "close"] : ["close"];
-    const at = line.findIndex(({ request }, index) => index > 0 && passes.includes(request.kind));
+    const at = line.findIndex(({ request, work }) => !work && passes.includes(request.kind));
     if (at < 0) return;
-    if (at > 1) line.splice(1, 0, ...line.splice(at, 1));
-    const closing = line[1]?.request.kind === "close";
+    line.splice(begun.length, 0, ...line.splice(at, 1));
+    const closing = line[begun.length]?.request.kind === "close";
     const tab = first.context.manager.peekTab(key);
     if (taking && tab) interruptTake(tab, closing);
     if (closing && taking) setTimeout(() => first.passed.abort(), TAKE_ENDS_MS);
-    else if (closing) first.passed.abort();
+    else if (closing) for (const item of begun) item.passed.abort();
   }
 
   private async drain(key: string, line: Queued[]): Promise<void> {
     if (line[0]) {
-      const work = run(line[0]);
+      this.begin(line);
       this.interrupt(key, line);
-      await work;
+      await line[0].work;
       line.shift();
       return this.drain(key, line);
     }

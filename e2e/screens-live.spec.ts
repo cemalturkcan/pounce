@@ -11,6 +11,7 @@ import {
 } from "../src/screens/messages.ts";
 import type { RequestOf } from "../src/screens/request.ts";
 import { startScreens } from "../src/screens/socket.ts";
+import type { Page } from "playwright-core";
 import { decodePng } from "../src/visual/png.ts";
 import { useMcpHarness } from "../tests/mcpHarness.ts";
 
@@ -37,6 +38,8 @@ afterEach(async () => {
 afterAll(() => stop?.());
 
 type Picture = Extract<ServerMessage, { kind: "picture" }>;
+type Action = RequestOf<"input">["action"];
+type RequestOfInput = Omit<RequestOf<"input">, "id">;
 type Command =
   | Omit<RequestOf<"watch">, "id">
   | Omit<RequestOf<"whole" | "unwatch">, "id">
@@ -271,6 +274,75 @@ test("a wheel in CSS pixels keeps its modifiers", async () => {
   await input({ type: "wheel", x: 0.25, y: 0.75, deltaX: -2, deltaY: 42, modifiers: ["shift"] });
   await page.waitForFunction(() => document.title.length > 0);
   expect(await page.title()).toBe("160,300,-2,42,true");
+});
+
+async function busyPage(page: Page) {
+  await page.evaluate(() => {
+    const taken = { mousemove: 0, wheel: 0, turned: 0, at: 0, pressed: 0 };
+    const tell = (count = 0) => {
+      const until = performance.now() + (count === 1 ? 300 : 0);
+      while (performance.now() < until);
+      document.title = JSON.stringify(taken);
+    };
+    window.addEventListener("mousemove", (ev) => {
+      taken.at = ev.clientX;
+      taken.mousemove++;
+      tell(taken.mousemove);
+    });
+    window.addEventListener("wheel", (ev) => {
+      taken.turned += ev.deltaY;
+      taken.wheel++;
+      tell(taken.wheel);
+    });
+    window.addEventListener("mousedown", (ev) => {
+      taken.pressed = ev.clientX;
+      tell();
+    });
+  });
+}
+
+function pointer(phase: "down" | "move" | "up", x: number, y = 0.1): Action {
+  const button = phase === "move" ? "none" : "left";
+  return { type: "pointer", phase, button, clicks: 1, x, y, modifiers: [] };
+}
+
+function sendAtOnce({ socket }: { socket: Socket }, commands: RequestOfInput[]) {
+  for (const command of commands)
+    socket.write(encodeMessage({ ...command, id: 1000 + command.number }));
+}
+
+test("moves a busy page has not taken yet reach it as one, before the press behind them", async () => {
+  const { peer, page, command } = await held();
+  await busyPage(page);
+  const moves = Array.from({ length: 20 }, (_, i) => command(pointer("move", (i + 1) / 40)));
+  sendAtOnce(peer, moves);
+  await peer.done(command(pointer("down", 0.5)));
+  await page.waitForFunction(() => document.title.includes('"at":320,"pressed":320'));
+  expect(JSON.parse(await page.title()).mousemove).toBeLessThan(moves.length);
+});
+
+test("turns of the wheel a busy page has not taken yet reach it together and whole", async () => {
+  const { peer, page, command } = await held();
+  await busyPage(page);
+  const wheel: Action = { type: "wheel", x: 0.5, y: 0.1, deltaX: 0, deltaY: 10, modifiers: [] };
+  const turns = Array.from({ length: 20 }, () => command(wheel));
+  sendAtOnce(peer, turns);
+  await page.waitForFunction(() => document.title.includes('"turned":200'));
+  expect(JSON.parse(await page.title()).wheel).toBeLessThan(turns.length);
+});
+
+test("text sent right behind a press goes to the field the press chose", async () => {
+  const { peer, page, command } = await held();
+  await page.evaluate(() => {
+    addEventListener("mousedown", () => {
+      const until = performance.now() + 200;
+      while (performance.now() < until);
+    });
+  });
+  const press = (["move", "down", "up"] as const).map((phase) => pointer(phase, 0.5, 0.5));
+  sendAtOnce(peer, press.map(command));
+  await peer.done(command({ type: "text", text: "chosen" }));
+  expect(await page.locator("textarea").inputValue()).toBe("chosen");
 });
 
 test("loss of a connection releases its held keys and buttons", async () => {
@@ -533,6 +605,51 @@ test("PNG falls behind film and gets the still page back in PNG", async () => {
   const moving = await firstAfter("jpeg", 1);
   const still = await firstAfter("png", moving.number);
   expect(still).toMatchObject({ width: 1920, height: 1080, whole: true });
+});
+
+test("a page that stops moving stands in PNG with exactly its pixels", async () => {
+  const { peer, page, tab } = await open();
+  await peer.watch(tab);
+  await page.evaluate(async () => {
+    const turn = (left: number): Promise<void> =>
+      new Promise((done) => {
+        document.body.style.background = `rgb(${left * 4}, 20, 90)`;
+        requestAnimationFrame(() => done(left ? turn(left - 1) : undefined));
+      });
+    await turn(60);
+  });
+  const original = await decodePng(await page.screenshot());
+  async function standing(number: number): Promise<Picture> {
+    const { message, bytes } = await peer.frame(1, number);
+    const isLast =
+      message.format === "png" && Buffer.from((await decodePng(bytes)).data).equals(original.data);
+    return isLast ? message : standing(message.number + 1);
+  }
+  const still = await standing(2);
+  await peer.done({ kind: "whole", view: 1 });
+  expect((await peer.frame(1, still.number + 1)).message.format).toBe("png");
+});
+
+test("film that stops for a moment stays in JPEG until it stands", async () => {
+  const { peer, page, tab } = await open();
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await page.setContent("<style>body{margin:0}</style><canvas width=1920 height=1080></canvas>");
+  await page.screenshot();
+  await peer.watch(tab);
+  await inSequence([30, 30, 30], async (frames) => {
+    await page.evaluate(drawNoise, frames);
+    await Bun.sleep(80);
+  });
+  const stood = async (number: number): Promise<number> => {
+    const { message } = await peer.frame(1, number);
+    return message.format === "jpeg" ? number : stood(number + 1);
+  };
+  const moving = await stood(1);
+  const still = async (number: number): Promise<number> =>
+    (await peer.frame(1, number)).message.format === "png" ? number : still(number + 1);
+  await still(moving + 1);
+  const formats = peer.frames.map(({ message }) => message.format);
+  expect(formats.filter((format, i) => format !== formats[i - 1])).toEqual(["png", "jpeg", "png"]);
 });
 
 test("a queued watch and its unwatch cannot overtake a pending take", async () => {
