@@ -10,6 +10,8 @@ import {
 import { startScreens } from "../src/screens/socket.ts";
 import type { McpHarness } from "../tests/mcpHarness.ts";
 
+type Picture = Extract<ServerMessage, { kind: "picture" }>;
+
 export async function serveScreens(harness: McpHarness) {
   const previous = process.env.XDG_RUNTIME_DIR;
   process.env.XDG_RUNTIME_DIR = harness.workDir;
@@ -31,12 +33,15 @@ export async function connectSocket(path: string) {
   const socket = createConnection(path);
   const reader = serverReader();
   const seen: ServerMessage[] = [];
+  const pictures: { message: Picture; bytes: Buffer }[] = [];
   const queue = new ReadableStream<ServerMessage>({
     start(controller) {
       socket.on("data", (data: Buffer) => {
         for (const item of reader.push(data)) {
           if (item.refusal) throw new Error(item.refusal.message);
           seen.push(item.message);
+          if (item.message.kind === "picture")
+            pictures.push({ message: item.message, bytes: Buffer.from(item.bytes) });
           controller.enqueue(item.message);
         }
       });
@@ -58,7 +63,7 @@ export async function connectSocket(path: string) {
   const done = (id: number) => next((m) => m.kind === "done" && m.id === id);
   const state = (tab: string, expected: "held" | "taking" | undefined) =>
     next((m) => m.kind === "changed" && m.tab.id === tab && m.tab.holder?.state === expected);
-  return { socket, send, next, done, state, seen, tabs: snapshot.tabs };
+  return { socket, send, next, done, state, seen, pictures, tabs: snapshot.tabs };
 }
 
 export type Peer = Awaited<ReturnType<typeof connectPeer>>;

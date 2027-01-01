@@ -2,6 +2,8 @@ import { watchWindow } from "./window.ts";
 import type { BrowserManager } from "../browser/manager.ts";
 import type { ScreencastFrame } from "../browser/recording.ts";
 import type { CDPSession } from "playwright-core";
+import { unlessDialog } from "../browser/dialogs.ts";
+import { emulatedSize, restoreSize } from "../browser/page-display.ts";
 import { imageSize, JPEG_QUALITY } from "../ask/model-images.ts";
 import type { Tab } from "../browser/tab.ts";
 import {
@@ -68,6 +70,18 @@ function jpeg(capture: Captured) {
     .then((bytes) => Buffer.from(bytes)));
 }
 
+type Size = { width: number; height: number };
+type Frame = ScreencastFrame & { metadata: { deviceWidth: number; deviceHeight: number } };
+
+const LEAST_ZOOM = 0.25;
+
+const alike = (one: Size, other: Size) =>
+  Math.abs(one.width * other.height - one.height * other.width) <=
+  Math.max(one.width, one.height, other.width, other.height);
+
+const fills = (room: Size, page: Size) =>
+  alike(room, page) && room.width + 1 >= page.width * LEAST_ZOOM;
+
 class Source {
   readonly tab: Tab;
   private readonly views = new Set<View>();
@@ -83,6 +97,9 @@ class Source {
   private rest?: NodeJS.Timeout;
   private acknowledged = 0;
   private starting = false;
+  private refitting = false;
+  private room?: Size;
+  private misfit?: NodeJS.Timeout;
 
   private readonly surface: Watch["surface"];
   private readonly window?: ReturnType<typeof watchWindow>;
@@ -157,6 +174,36 @@ class Source {
       .catch((cause: Error) => this.silent(cause));
   }
 
+  captureAgain() {
+    this.capture();
+    this.compare();
+  }
+
+  private compare() {
+    clearTimeout(this.misfit);
+    const { room, tab } = this;
+    if (
+      !room ||
+      !tab.screenSize ||
+      tab.dialog ||
+      emulatedSize(tab.page) ||
+      fills(room, tab.screenSize)
+    )
+      return;
+    this.misfit = setTimeout(() => this.captureAgain(), STILL_MS);
+  }
+
+  private refit() {
+    if (this.refitting) return;
+    this.refitting = true;
+    void unlessDialog(this.tab, restoreSize(this.tab.page))
+      .then(() => this.capture())
+      .catch((cause: Error) => this.silent(cause))
+      .finally(() => {
+        this.refitting = false;
+      });
+  }
+
   private isLarge() {
     return [...this.views].some((v) => v.watch.width === null);
   }
@@ -197,14 +244,23 @@ class Source {
     this.quick = 0;
   }
 
-  private readonly received = ({ data, metadata, sessionId }: ScreencastFrame) => {
+  private readonly received = ({ data, metadata, sessionId }: Frame) => {
     this.acknowledge(sessionId);
     const document = this.tab.screen?.document;
     const at = metadata.timestamp === undefined ? Date.now() : metadata.timestamp * 1000;
     if (!document || !this.views.size || at < (this.tab.documentAt ?? 0)) return;
     const bytes = Buffer.from(data, "base64");
     const format = bytes[0] === 0x89 ? "png" : "jpeg";
-    if (!imageSize(bytes)) return this.silent(new Error("No picture."));
+    const size = imageSize(bytes);
+    if (!size) return this.silent(new Error("No picture."));
+    const room = { width: metadata.deviceWidth, height: metadata.deviceHeight };
+    const emulated = emulatedSize(this.tab.page);
+    const fits =
+      alike(size, room) &&
+      (!emulated || (emulated.width === room.width && emulated.height === room.height));
+    if (!fits && !this.tab.dialog) return this.refit();
+    this.room = room;
+    this.compare();
     const last = this.latest;
     if (last?.document === document && (at < last.at || last.bytes.equals(bytes))) return;
     this.latest = { bytes, format, document, at };
@@ -251,6 +307,7 @@ class Source {
     if (![...this.views].some((v) => v.watch.format === "h264")) this.video.close();
     if (this.views.size) return this.configure();
     clearTimeout(this.timer);
+    clearTimeout(this.misfit);
     this.stands();
     this.window?.stop();
     if (sources[this.surface].get(this.tab) === this) sources[this.surface].delete(this.tab);
@@ -368,6 +425,8 @@ class Source {
     }
   }
 }
+
+export const captureAgain = (tab: Tab) => sources.page.get(tab)?.captureAgain();
 
 function watch({ manager, send, signal }: ScreenContext, request: Watch) {
   const tab = manager.peekTab(request.tab);

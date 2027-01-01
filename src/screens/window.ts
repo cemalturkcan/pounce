@@ -13,6 +13,7 @@ import { heldTab, trackPress } from "./holder.ts";
 import { ScreenError, type RequestOf, type ScreenContext } from "./request.ts";
 
 type Bounds = Awaited<ReturnType<AgentDisplay["focused"]>>;
+type Geometry = Bounds & { view: number };
 type Frame = (bytes: Buffer<ArrayBuffer>, document: string) => void;
 type Action = RequestOf<"input">["action"];
 const windows = new WeakMap<Browser, Set<JobWindow>>();
@@ -175,7 +176,7 @@ class JobWindow {
   ended = false;
   private worker?: Worker;
   private x?: AgentDisplay;
-  private geometry?: Bounds;
+  private geometry?: Geometry;
   private windowId?: number;
   private timer?: NodeJS.Timeout;
   private pixels?: Buffer;
@@ -315,7 +316,11 @@ class JobWindow {
     await manager.screens?.opened(manager, tab, "owner");
     this.follow(tab);
   }
-  private async arrange(worker: Worker, x: AgentDisplay, typing = false) {
+  private async arrange(
+    worker: Worker,
+    x: AgentDisplay,
+    typing = false,
+  ): Promise<Geometry | undefined> {
     let list = await inspect(this.browser, worker);
     const current = list.find((t) => t.target === this.tab.targetId);
     if (!current || this.ended) return;
@@ -372,17 +377,19 @@ class JobWindow {
     )
       return;
     const bounds = await x.focused();
-    if (x.inside(bounds)) return bounds;
+    if (x.inside(bounds)) return { ...bounds, view: front.height };
     const session = await this.tab.session;
     const { windowId } = await session.send("Browser.getWindowForTarget");
     await session.send("Browser.setWindowBounds", { windowId, bounds: x.corner(bounds) });
-    return repeatUntil(
+    const moved = await repeatUntil(
       async () => {
-        const moved = await x.focused();
-        return x.inside(moved) ? moved : undefined;
+        const now = await x.focused();
+        return x.inside(now) ? now : undefined;
       },
       { delayMs: () => 20, giveUp: (made) => made >= 50 },
     );
+    const place = (await inspect(this.browser, worker)).find((p) => p.id === front.id);
+    return moved && place && { ...moved, view: place.height };
   }
   private async otherTabs(worker: Worker, width: number) {
     const tabs = this.family().filter(
@@ -426,7 +433,10 @@ class JobWindow {
     const strip = await this.otherTabs(worker, bounds.width);
     const data = strip ? Buffer.concat([pixels, strip.data]) : pixels;
     if (this.ended || this.tab.screen?.document !== document) return;
-    if (this.pixels?.equals(data) && this.document === document) return;
+    if (this.pixels?.equals(data) && this.document === document) {
+      this.geometry = bounds;
+      return;
+    }
     const list = await inspect(this.browser, worker);
     if (
       list.some((p) => p.window === this.windowId && !this.match(p)) ||
@@ -455,7 +465,7 @@ class JobWindow {
     this.pressed.set(key, up);
     trackPress(this.tab, key, async () => up());
   }
-  private async native(x: AgentDisplay, bounds: Bounds, action: Action) {
+  private async native(x: AgentDisplay, bounds: Geometry, action: Action) {
     if (action.type === "pointer" || action.type === "wheel") {
       const px = Math.min(bounds.width - 1, Math.floor(action.x * bounds.width));
       const height = bounds.height + (this.strip?.height ?? 0);
@@ -488,7 +498,7 @@ class JobWindow {
         const button = { left: 1, middle: 2, right: 3, none: 0 }[action.button];
         const name = "window:button:" + button;
         if (action.phase === "down") {
-          this.toolbar = py < bounds.height - (this.tab.screenSize?.height ?? 0);
+          this.toolbar = py < bounds.height - bounds.view;
           if (this.toolbar) for (const other of this.family()) this.closingTabs.add(other);
           this.down(name, (down) => x.button(button, down));
         } else this.pressed.get(name)?.();
@@ -528,18 +538,22 @@ class JobWindow {
       (!typing &&
         (!this.geometry ||
           this.geometry.width !== bounds.width ||
-          this.geometry.height !== bounds.height)) ||
+          this.geometry.height !== bounds.height ||
+          (this.geometry.view !== bounds.view &&
+            (action.type !== "pointer" || action.phase === "down")))) ||
       this.ended ||
       heldTab(context, request) !== tab ||
       tab.screen?.document !== request.document
     )
       stale();
     if (typing) return onPage(action);
-    if ((action.type === "wheel" || action.type === "pointer") && !this.toolbar && tab.screenSize) {
+    if ((action.type === "wheel" || action.type === "pointer") && !this.toolbar) {
       const height = bounds.height + (this.strip?.height ?? 0);
-      const y = action.y * height - bounds.height + tab.screenSize.height;
-      if (y >= 0 && y < tab.screenSize.height)
-        return onPage({ ...action, y: y / tab.screenSize.height });
+      const page = tab.page.viewportSize() ?? { width: bounds.width, height: bounds.view };
+      const left = action.x * bounds.width;
+      const top = action.y * height - bounds.height + bounds.view;
+      if (left < page.width && top >= 0 && top < Math.min(page.height, bounds.view))
+        return onPage({ ...action, x: left / page.width, y: top / page.height });
     }
     const candidates = this.family();
     await this.native(x, bounds, action);

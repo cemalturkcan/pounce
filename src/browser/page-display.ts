@@ -31,10 +31,20 @@ function chromiumDisplay(page: Page) {
   const driver = connection.toImpl(page);
   const { _mainFrameSession: frame } = driver.delegate;
   const { _client: session, _metricsOverride: initial } = frame;
+  let restored = false;
+  async function fillWindow() {
+    const { windowId, bounds } = await session.send("Browser.getWindowForTarget");
+    restored = false;
+    const { height, windowState } = bounds;
+    if (!height || windowState !== "normal") return;
+    await session.send("Browser.setWindowBounds", { windowId, bounds: { height: height - 1 } });
+    await session.send("Browser.setWindowBounds", { windowId, bounds: { height } });
+  }
   async function setMetrics(metrics: Metrics | undefined) {
     if (metrics) await session.send("Emulation.setDeviceMetricsOverride", metrics);
     else await session.send("Emulation.clearDeviceMetricsOverride");
     Object.assign(frame, { _metricsOverride: metrics });
+    if (!metrics && restored) await fillWindow();
     driver.setEmulatedSizeFromWindowOpen(
       metrics && {
         viewport: { width: metrics.width, height: metrics.height },
@@ -45,7 +55,17 @@ function chromiumDisplay(page: Page) {
       },
     );
   }
-  return { session, setMetrics, initial };
+  function emulated() {
+    const { _metricsOverride: metrics } = frame;
+    return metrics;
+  }
+  async function restoreMetrics() {
+    const metrics = emulated();
+    if (!metrics) return;
+    await session.send("Emulation.setDeviceMetricsOverride", metrics);
+    restored = true;
+  }
+  return { session, setMetrics, restoreMetrics, emulated, initial };
 }
 
 function choose<Value>(
@@ -106,7 +126,7 @@ function displayChoices(initial?: Metrics) {
 }
 
 function pageDisplay(page: Page) {
-  const { session, setMetrics, initial } = chromiumDisplay(page);
+  const { session, setMetrics, restoreMetrics, emulated, initial } = chromiumDisplay(page);
   const chooseDisplay = displayChoices(initial);
   let shown = chooseDisplay(EMULATE);
   let turn = Promise.resolve();
@@ -138,12 +158,17 @@ function pageDisplay(page: Page) {
     ).catch(() => undefined);
   }
 
-  function set(source: symbol, change?: Choice) {
-    const running = turn.then(() => apply(source, change));
+  function inTurn(work: () => Promise<void>) {
+    const running = turn.then(work);
     turn = running.catch(() => undefined);
     return running;
   }
-  return { session, set };
+  return {
+    session,
+    emulated,
+    set: (source: symbol, change?: Choice) => inTurn(() => apply(source, change)),
+    restore: () => inTurn(restoreMetrics),
+  };
 }
 
 const displays = new WeakMap<Page, ReturnType<typeof pageDisplay>>();
@@ -155,5 +180,7 @@ function displayFor(page: Page) {
 }
 
 export const captureSession = (page: Page) => displayFor(page).session;
+export const emulatedSize = (page: Page): Size | undefined => displayFor(page).emulated();
+export const restoreSize = (page: Page) => displayFor(page).restore();
 export const setDisplay = (page: Page, source: symbol, change?: Choice) =>
   displayFor(page).set(source, change);

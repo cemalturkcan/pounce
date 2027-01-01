@@ -1,4 +1,5 @@
 import { EventEmitter, once } from "node:events";
+import { captureAgain } from "./picture.ts";
 import { windowOpened, windowClosed, ownerClosing } from "./window.ts";
 import { closePopups, rootGone, seal } from "./closed-tabs.ts";
 import { z } from "zod";
@@ -22,11 +23,8 @@ import {
   type Send,
 } from "./request.ts";
 
-const details = z.object({
-  title: z.string(),
-  width: z.int().positive(),
-  height: z.int().positive(),
-});
+const pageSize = z.object({ width: z.int().positive(), height: z.int().positive() });
+const details = pageSize.extend({ title: z.string() });
 
 function observeScreen(report: (text: string) => void) {
   if (window !== window.top) return;
@@ -158,8 +156,7 @@ export class ScreenTabs {
       if (!parsed.success) return;
       const { title, width, height } = parsed.data;
       tab.title = title;
-      tab.screenSize = { width, height };
-      this.changed(tab);
+      this.sized(tab, { width, height });
     });
     await session.send("Runtime.enable");
     await session.send("Runtime.addBinding", { name, executionContextName: worldName });
@@ -179,13 +176,21 @@ export class ScreenTabs {
   }
 
   async measure(tab: Tab) {
-    const {
-      cssLayoutViewport: { clientWidth: width, clientHeight: height },
-    } = await (await tab.session).send("Page.getLayoutMetrics");
-    if (width > 0 && height > 0) {
-      tab.screenSize = { width, height };
-      this.changed(tab);
-    }
+    const { result } = await (
+      await tab.session
+    ).send("Runtime.evaluate", {
+      expression: "({ width: innerWidth, height: innerHeight })",
+      returnByValue: true,
+    });
+    const size = pageSize.safeParse(result.value);
+    if (size.success) this.sized(tab, size.data);
+  }
+
+  private sized(tab: Tab, size: z.infer<typeof pageSize>) {
+    const resized = !isDeepStrictEqual(tab.screenSize, size);
+    tab.screenSize = size;
+    this.changed(tab);
+    if (resized) captureAgain(tab);
   }
 
   changed(tab: Tab) {

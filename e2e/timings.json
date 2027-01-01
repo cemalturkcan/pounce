@@ -22,6 +22,7 @@
     "e2e/dialogs.spec.ts": 25800,
     "e2e/daemon-tabs.spec.ts": 23083,
     "e2e/owner-scripts.spec.ts": 18800,
+    "e2e/screens-sizes.spec.ts": 27820,
     "e2e/screens-live.spec.ts": 15699,
     "e2e/tools-ask.spec.ts": 14350,
     "e2e/clean-tabs.spec.ts": 14300,

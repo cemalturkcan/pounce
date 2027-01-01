@@ -207,6 +207,13 @@ A tab:
   longer than the gap between changes, the page switches to JPEG until it has stood still for 200 ms.
 - **Filled:** An unscaled page that keeps moving gives a picture about every 30 ms, so that coding them leaves room for the
   page itself. Once it stands still it is captured anew: the last picture is whole, and the page as it stands.
+- **Filled:** A picture of a page has the proportions of the page, also while Chrome gives the tab another room in its
+  window, as with the bar it shows while a tab is heard. A page with an emulated size or a `fit` keeps that size then, and a
+  picture of another size is not sent, except while the page waits at a dialog and cannot be drawn anew. When that size
+  ends the page fills the room it has by then. In a picture of the window such a page stands unscaled at the upper left
+  of its room, cut where it is larger, and what the owner does on it goes to that place of the page.
+- **Filled:** `input` on a window is `stale` when the window has another size than in the last picture. When only the room of
+  its page has, that holds for all but moving and releasing the pointer, so that no button stays down.
 - **Filled:** H.264 has even sides only. For a page with an odd one the video has one px more at the right or the bottom,
   without scaling, and `width` and `height` say how much of it is the page. The rest is not to be drawn.
 - **Filled:** A socket that has not drained gets a fresh whole picture after the drain, not a queue of old ones.

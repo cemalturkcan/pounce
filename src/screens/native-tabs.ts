@@ -43,6 +43,7 @@ const places = z.array(
     opener: z.number().optional(),
     normal: z.boolean(),
     focused: z.boolean(),
+    height: z.number(),
   }),
 );
 export type Place = z.infer<typeof places>[number] & { target?: string };
@@ -57,7 +58,8 @@ async function positions(worker: Worker) {
       const regular=new Set(normal.map(t=>t.id));
       return tabs.map(t=>({
         id:t.id, window:t.windowId, opener:t.openerTabId, active:t.active,
-        normal:regular.has(t.id), focused:t.id===focused[0]?.id, index:t.index
+        normal:regular.has(t.id), focused:t.id===focused[0]?.id, index:t.index,
+        height:t.height
       }));
     })()`),
   );
