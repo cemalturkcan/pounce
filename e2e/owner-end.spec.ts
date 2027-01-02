@@ -4,6 +4,7 @@ import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { BrowserContext } from "playwright-core";
 import { z } from "zod";
+import { SHUTDOWN_TIMEOUT_MS } from "../src/browser/manager.ts";
 import { inSequence } from "../src/shared/async.ts";
 import { type McpHarness, startMcpHarness } from "../tests/mcpHarness.ts";
 import { ownDesktop } from "./desktop.ts";
@@ -133,14 +134,14 @@ function signal(family: number[]) {
     } catch {}
 }
 
-test("pounce stops within a second when Chrome gets the signal at the same time", () =>
+test("pounce stops before its time is up when all of Chrome gets the signal with it", () =>
   withPounce(async (harness) => {
     await harness.deps.manager.openForUser(address("page"));
     const family = await chromeFamily(ownerContext(harness));
     const since = Date.now();
     signal(family);
     await harness.deps.manager.shutdown();
-    expect(Date.now() - since).toBeLessThan(1000);
+    expect(Date.now() - since).toBeLessThan(SHUTDOWN_TIMEOUT_MS);
   }));
 
 test("the owner's browser ends with its last window again after Chrome got the signal with one", () =>

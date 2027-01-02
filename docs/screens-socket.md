@@ -121,8 +121,16 @@ A tab:
   window that is, and the next `navigate` or `owner_open` starts it anew with a window for the agents. A file the owner is still
   loading holds that end back until it is there. Pages keep their native popup handles and opener relationships.
   Agent actions must not take desktop focus; a click by the owner keeps Chrome's own window behavior.
-- **Filled:** On Hyprland the owner browser runs natively on Wayland. A runtime rule specific to this Chrome launch
-  puts its windows and popups on a silent special workspace, named after its unique pounce class. The current workspace
+- **Filled:** The owner's Chrome starts as they would start it: through the wrapper of its channel (`google-chrome-stable`),
+  so with the flags of `chrome-flags.conf`, with their extensions and with its ordinary window class. Pounce adds the profile
+  folder, its pipe, a start without a window, no first-run dialog, the password store and the display platform, and
+  nothing else of its own. Pages of the owner see the real focus and the motion, contrast and colour settings of the desktop.
+  Extension popups, workers and hidden pages are not tabs; a page of an extension in a tab is a personal tab.
+- **Filled:** On Hyprland the owner browser runs natively on Wayland. A runtime rule for the title of the one window
+  pounce opens for the agents puts that window on a silent special workspace, and is switched off as soon as the window is there.
+  Every window the owner opens is an ordinary one: on their workspace, tiled, with focus, also while an agent works. What an
+  agent's page opens, popups and shift-clicked links included, becomes a tab of the agents' window there. A popup
+  keeps its opener and handle; only the size asked for is dropped. The current workspace
   and focus stay as they were. No changes to the owner's config are needed. This requires the instance signature and
   the Lua window-rule API. A failed rule stops launch. On X11 the browser's private display connection filters focus
   requests while an agent acts on the opener. It gets a private copy of the session's X11 cookie for that display. What a killed pounce
@@ -504,8 +512,7 @@ was not sent yet is not closed when the owner says stop. Without a running brows
   a later list that found them in front of the owner. Pounce registers no listener with Chrome's tab and window controls, because
   such a listener ends the whole browser when an incognito window opens.
   The agents' own window is never a destination. A new personal tab goes in the last used personal window or,
-  if there is none, in a new one. On Hyprland only an explicit personal open or front brings the named window
-  out of the silent workspace; the agents’ window comes out for a `handoff` only. The private ids last for the life of the native tabs and are not recycled.
+  if there is none, in a new one. The agents’ window leaves its hidden workspace for a `handoff` only. The private ids last for the life of the native tabs and are not recycled.
 - **Filled:** `pounce open` and `POST /open` open a personal tab in the same way as `owner_open`, with or without a program at
   the socket.
 - **Filled:** Pounce stops page input and pauses the renderers for the final check. A missing frame, an incomplete

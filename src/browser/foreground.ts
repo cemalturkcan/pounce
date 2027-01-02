@@ -1,20 +1,13 @@
-import { runCommand } from "../cli/process.ts";
 import { once } from "node:events";
-import { chmodSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, rmSync } from "node:fs";
 import { connect, createServer, type Socket } from "node:net";
 import { pipeline, Transform } from "node:stream";
 import type { BrowserContext, CDPSession, Page } from "playwright-core";
 import { logEvent } from "../log/logger.ts";
 import { TIMED_OUT, withDeadline } from "../shared/async.ts";
 import { messageOf, ToolError } from "../shared/errors.ts";
-import {
-  COOKIE_NAME,
-  copyAuthority,
-  displaySocket,
-  freeDisplay,
-  leftBehind,
-  privateFile,
-} from "./displays.ts";
+import { hideFirstWindow, type HyprlandWindow } from "./hyprland.ts";
+import { COOKIE_NAME, copyAuthority, displaySocket, freeDisplay } from "./displays.ts";
 import { UNCLAIMED_OWNER } from "./tab.ts";
 
 const WORLD = "web-agent-foreground";
@@ -163,8 +156,17 @@ export async function nextFrame(session: CDPSession) {
 
 export type OwnerWindow = { keeper: Page; windowId: number; contextId?: string };
 
-export async function ownerWindow(context: BrowserContext, session: CDPSession) {
-  const marker = "about:blank#" + crypto.randomUUID();
+export async function ownerWindow(
+  context: BrowserContext,
+  session: CDPSession,
+  desktop: HyprlandWindow | undefined,
+) {
+  if (!desktop) return openOwnerWindow(context, session, crypto.randomUUID());
+  return hideFirstWindow(desktop, () => openOwnerWindow(context, session, desktop.name));
+}
+
+async function openOwnerWindow(context: BrowserContext, session: CDPSession, name: string) {
+  const marker = "about:blank#" + name;
   const opened = context.waitForEvent("page", (page) => page.url() === marker);
   const [keeper, { targetId }] = await Promise.all([
     opened,
@@ -311,53 +313,6 @@ export async function backgroundDisplay(
     display: `:${number}`,
     authority: authority.entries.length ? authority.file : undefined,
     stop,
-  };
-}
-
-async function inHyprland(signature: string, code: string) {
-  const result = await runCommand(["hyprctl", "-i", signature, "eval", code]);
-  return result.code === 0 && result.stdout.trim() === "ok";
-}
-
-const ruleHandle = (name: string) => "_G[" + JSON.stringify(name) + "]";
-
-async function disableRule(signature: string, name: string) {
-  const handle = ruleHandle(name);
-  const disabled = await inHyprland(
-    signature,
-    `if ${handle} then ${handle}:set_enabled(false); ${handle}=nil end`,
-  );
-  if (!disabled) logEvent("hyprland_rule_disable_failed", { name }, "warn");
-  return disabled;
-}
-
-export async function clearHyprlandRules(folder: string, current: string | undefined) {
-  await Promise.all(
-    leftBehind(folder, "hyprland").map(async ({ id, file }) => {
-      const signature = readFileSync(file, "utf8");
-      if ((await disableRule(signature, "pounce-" + id)) || signature !== current)
-        rmSync(file, { force: true });
-    }),
-  );
-}
-
-export async function hyprlandWindow(signature: string, folder: string) {
-  const id = crypto.randomUUID();
-  const name = "pounce-" + id;
-  const record = privateFile(folder, "hyprland-" + id, signature);
-  const created = await inHyprland(
-    signature,
-    `${ruleHandle(name)}=hl.window_rule({name="${name}", match={class="^${name}$"},workspace="special:${name} silent",float=true})`,
-  );
-  if (!created) {
-    rmSync(record, { force: true });
-    throw new ToolError("Could not put the owner's browser on a background workspace in Hyprland.");
-  }
-  return {
-    name,
-    stop: async () => {
-      if (await disableRule(signature, name)) rmSync(record, { force: true });
-    },
   };
 }
 

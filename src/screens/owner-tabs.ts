@@ -3,12 +3,12 @@ import { z } from "zod";
 import type { Arriving } from "../browser/downloads.ts";
 import { ACTION_TIMEOUT_MS, type BrowserManager } from "../browser/manager.ts";
 import type { OwnerWindow } from "../browser/foreground.ts";
+import { activeWorkspace, chromePid, hyprlandClients, inHyprland } from "../browser/hyprland.ts";
 import { ownerDisplays } from "../browser/launch.ts";
-import { runCommand } from "../cli/process.ts";
 import { currentPage } from "./native-tabs.ts";
 import { eachFrameSession, pageSession } from "../browser/page-session.ts";
 import { repeatUntil, withDeadline, TIMED_OUT, withTimeout } from "../shared/async.ts";
-import { parseJson, parseJsonOrThrow } from "../shared/decode.ts";
+import { parseJson } from "../shared/decode.ts";
 import { ScreenError, type Answer, type RequestOf, type ScreenContext } from "./request.ts";
 
 const chromeTab = z.object({
@@ -182,14 +182,6 @@ export async function openAccountTab(context: BrowserContext, windowId: number, 
   return true;
 }
 
-const clientsSchema = z.array(
-  z.object({
-    class: z.string(),
-    address: z.string().regex(/^0x[0-9a-f]+$/i),
-    title: z.string(),
-    workspace: z.object({ name: z.string() }),
-  }),
-);
 class PersonalBrowser {
   private readonly context: BrowserContext;
   private readonly keeper: Page;
@@ -271,15 +263,7 @@ class PersonalBrowser {
         bounds: { windowState: "normal" },
       });
       await page.bringToFront();
-      if (!this.desktop) return;
-      const title = await page.title();
-      try {
-        await this.raise(page, windowId);
-      } finally {
-        await page.evaluate((text) => {
-          document.title = text;
-        }, title);
-      }
+      await this.raise(page, windowId);
     });
   }
   takeBack(page: Page) {
@@ -289,16 +273,8 @@ class PersonalBrowser {
       pages.delete(page);
       if (pages.size) return;
       this.lent.delete(windowId);
-      const { desktop } = this;
       const address = this.windowsById.get(windowId);
-      if (desktop && address)
-        await runCommand([
-          "hyprctl",
-          "-i",
-          desktop.signature,
-          "eval",
-          `hl.dispatch(hl.dsp.window.move({window="address:${address}",workspace="special:${desktop.name}",follow=false}))`,
-        ]);
+      if (address) await this.putAway(address);
       const { session } = await this.start();
       await session.send("Browser.setWindowBounds", {
         windowId,
@@ -312,40 +288,57 @@ class PersonalBrowser {
     if (windowId === this.accountWindow) throw missing();
     await this.raise(page, windowId, title);
   }
-  private async raise(page: Page, windowId: number, title?: string) {
+  private async windowOf(page: Page, windowId: number, title?: string) {
     const { desktop } = this;
     if (!desktop) return;
     const known = this.windowsById.get(windowId);
     const marker = title ?? crypto.randomUUID();
-    if (title === undefined && !known)
-      await page.evaluate((text) => {
-        document.title = text;
-      }, marker);
-    const run = (...args: string[]) => runCommand(["hyprctl", "-i", desktop.signature, ...args]);
+    const before = title === undefined && !known ? await page.title() : undefined;
+    const setTitle = (text: string) =>
+      page.evaluate((next) => {
+        document.title = next;
+      }, text);
+    const { session } = await this.start();
+    const pid = await chromePid(session);
     const until = Date.now() + ACTION_TIMEOUT_MS;
-    const found = await repeatUntil(
-      async () => {
-        const clients = parseJsonOrThrow((await run("-j", "clients")).stdout, clientsSchema);
-        const matches = clients.filter(
-          (c) =>
-            c.class === desktop.name && (known ? c.address === known : c.title.startsWith(marker)),
-        );
-        return matches.length === 1 ? matches[0] : undefined;
-      },
-      { delayMs: () => 20, giveUp: () => Date.now() > until },
-    );
-    if (!found) throw missing();
-    this.windowsById.set(windowId, found.address);
+    try {
+      const found = await repeatUntil(
+        async () => {
+          if (before !== undefined) await setTitle(marker);
+          const matches = (await hyprlandClients(desktop.signature)).filter(
+            (client) =>
+              client.pid === pid &&
+              (known ? client.address === known : client.title.startsWith(marker)),
+          );
+          return matches.length === 1 ? matches[0] : undefined;
+        },
+        { delayMs: () => 20, giveUp: () => Date.now() > until },
+      );
+      if (!found) throw missing();
+      this.windowsById.set(windowId, found.address);
+      return found;
+    } finally {
+      if (before !== undefined) await setTitle(before);
+    }
+  }
+  private async putAway(address: string) {
+    const { desktop } = this;
+    if (desktop)
+      await inHyprland(
+        desktop.signature,
+        `hl.dispatch(hl.dsp.window.move({window="address:${address}",workspace="special:${desktop.name}",follow=false}))`,
+      );
+  }
+  private async raise(page: Page, windowId: number, title?: string) {
+    const { desktop } = this;
+    const found = await this.windowOf(page, windowId, title);
+    if (!desktop || !found) return;
     const window = `window="address:${found.address}"`;
-    const move = found.workspace.name === "special:" + desktop.name;
-    const workspace = move
-      ? parseJsonOrThrow((await run("-j", "activeworkspace")).stdout, z.object({ id: z.int() })).id
-      : undefined;
-    const bring = move
-      ? `hl.dispatch(hl.dsp.window.move({${window},workspace="${workspace}"}));`
-      : "";
-    const result = await run("eval", bring + `hl.dispatch(hl.dsp.focus({${window}}))`);
-    if (result.code !== 0 || result.stdout.trim() !== "ok")
+    const bring =
+      found.workspace.name === "special:" + desktop.name
+        ? `hl.dispatch(hl.dsp.window.move({${window},workspace="${await activeWorkspace(desktop.signature)}"}));`
+        : "";
+    if (!(await inHyprland(desktop.signature, bring + `hl.dispatch(hl.dsp.focus({${window}}))`)))
       throw new ScreenError("failed", "Could not bring the personal window forward.");
   }
   async newTab() {

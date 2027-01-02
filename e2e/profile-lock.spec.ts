@@ -49,8 +49,12 @@ test("launch proceeds when the profile has a lock written by another host", asyn
   expect(launched === TIMED_OUT ? "timed out" : launched).toBe("launched");
 });
 
-test("a lock held by the running Chrome of the profile is kept", async () => {
-  const profileDir = manager.config.agentsProfileDir;
+test.each([
+  ["agents", "agentsProfileDir"],
+  ["owner", "profileDir"],
+] as const)("a lock held by the running Chrome of the %s is kept", async (name, folder) => {
+  await manager.ensureContext(name);
+  const profileDir = manager.config[folder];
   expect(await clearStaleProfileLock(profileDir)).toBe("in-use");
   expect((await lstat(path.join(profileDir, "SingletonLock"))).isSymbolicLink()).toBe(true);
 });

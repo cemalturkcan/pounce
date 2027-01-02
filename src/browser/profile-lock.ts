@@ -8,7 +8,7 @@ const LOCK_FILES = ["SingletonLock", "SingletonSocket", "SingletonCookie"];
 type LockOutcome = "cleared" | "in-use" | "none";
 
 async function isChromeUsing(pid: number, profileDir: string) {
-  const args = (await readFile(`/proc/${pid}/cmdline`, "utf8").catch(() => "")).split("\0");
+  const args = (await readFile(`/proc/${pid}/cmdline`, "utf8").catch(() => "")).split(/\0| (?=--)/);
   if (!/chrom(e|ium)/i.test(path.basename(args[0] ?? ""))) return false;
   const wanted = path.resolve(profileDir);
   return args.some(

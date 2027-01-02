@@ -1,9 +1,5 @@
-import {
-  backgroundDisplay,
-  clearHyprlandRules,
-  hyprlandWindow,
-  type AgentScreen,
-} from "./foreground.ts";
+import { backgroundDisplay, type AgentScreen } from "./foreground.ts";
+import { clearHyprlandRules, hyprlandWindow, type HyprlandWindow } from "./hyprland.ts";
 import {
   clearAgentDisplays,
   clearOwnerDisplays,
@@ -112,13 +108,12 @@ export function launchOptions(config: Config) {
     headless: config.headless,
     ignoreDefaultArgs: ["--password-store=basic", "--use-mock-keychain", "--disable-sync"],
     chromiumSandbox: config.chromeSandbox,
-    args: [
-      `--password-store=${config.passwordStore}`,
-      "--hide-crash-restore-bubble",
-      "--test-type",
-      ...config.extraArgs,
-    ],
+    args: ["--hide-crash-restore-bubble", "--test-type", ...ownArgs(config)],
   };
+}
+
+function ownArgs({ passwordStore, extraArgs }: Config) {
+  return [`--password-store=${passwordStore}`, ...extraArgs];
 }
 
 export const DISPLAY_VARIABLES = new Set([
@@ -218,21 +213,31 @@ async function agentsOptions(config: Config, screens: boolean) {
   return options;
 }
 
+const WRAPPERS = new Map([
+  ["chrome", "google-chrome-stable"],
+  ["chrome-beta", "google-chrome-beta"],
+  ["chrome-dev", "google-chrome-unstable"],
+]);
+
 function ownerOptions(config: Config) {
   const options = launchOptions(config);
+  const wrapper = WRAPPERS.get(options.channel ?? "");
   return {
     ...options,
+    focusControl: true,
+    reducedMotion: null,
+    forcedColors: null,
+    contrast: null,
+    executablePath: options.executablePath ?? (wrapper && Bun.which(wrapper)) ?? undefined,
     ignoreDefaultArgs: true,
     args: [
       `--user-data-dir=${config.profileDir}`,
       "--remote-debugging-pipe",
       "--no-startup-window",
-      "--disable-extensions",
       "--no-first-run",
-      "--no-default-browser-check",
       ...(config.headless ? ["--headless"] : []),
-      ...(config.chromeSandbox ? [] : ["--no-sandbox"]),
-      ...options.args,
+      ...(config.chromeSandbox ? [] : ["--no-sandbox", "--test-type"]),
+      ...ownArgs(config),
     ],
   };
 }
@@ -245,7 +250,7 @@ async function clearDisplays({ name, config }: BrowserLife, signature: string | 
 
 type Desktop = {
   stop: () => void | Promise<void>;
-  owner?: { signature: string; name: string };
+  owner?: HyprlandWindow;
   agents?: AgentScreen;
 };
 
@@ -261,10 +266,9 @@ async function displayFor(
       throw new ToolError(
         "The owner's Wayland window requires HYPRLAND_INSTANCE_SIGNATURE to keep desktop focus.",
       );
-    const signature = env.HYPRLAND_INSTANCE_SIGNATURE;
-    const { name: workspace, stop } = await hyprlandWindow(signature, folder);
-    args.push("--ozone-platform=wayland", "--class=" + workspace);
-    return { stop, owner: { signature, name: workspace } };
+    const owner = await hyprlandWindow(env.HYPRLAND_INSTANCE_SIGNATURE, folder);
+    args.push("--ozone-platform=wayland");
+    return { stop: owner.stop, owner };
   }
   const agents = name === "agents" ? await virtualDisplay(folder) : undefined;
   const { display, authority, stop } = agents ?? (await backgroundDisplay(env, folder, acting));

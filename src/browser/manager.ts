@@ -44,7 +44,7 @@ import {
   refFromEarlierPage,
   shownFramePlace,
 } from "./ref-check.ts";
-import { launchBrowser, skipInjectRoute } from "./launch.ts";
+import { launchBrowser, ownerDisplays, skipInjectRoute } from "./launch.ts";
 import { type BrowserName, BrowserLife, protectAccountTab, stopPopupDocument } from "./browsers.ts";
 import { CookieSets, guardSharedCookies, type TabPlace } from "./clean-tabs.ts";
 import { answerWithoutTab } from "./dialogs.ts";
@@ -89,7 +89,7 @@ import { writeFile } from "node:fs/promises";
 const CLOSE_TIMEOUT_MS = 10_000;
 export const ACTION_TIMEOUT_MS = 8_000;
 export const NAVIGATION_TIMEOUT_MS = 30_000;
-const SHUTDOWN_TIMEOUT_MS = 10_000;
+export const SHUTDOWN_TIMEOUT_MS = 10_000;
 const DOWNLOAD_START_MS = 3000;
 const DOWNLOAD_POLL_MS = 50;
 const DOWNLOAD_SAVE_MS = 60_000;
@@ -342,7 +342,7 @@ export class BrowserManager {
       await context.addInitScript(stopPopupDocument);
       const session = await this.browserCDPSession(browser);
       await guardDocuments(session, (id) => this.listTabs().find((tab) => tab.targetId === id));
-      const account = await ownerWindow(context, session);
+      const account = await ownerWindow(context, session, ownerDisplays.get(browser));
       life.windowId = account.windowId;
       const closed = () =>
         void Promise.all(life.arrivals?.saving ?? []).then(() =>
@@ -548,9 +548,7 @@ export class BrowserManager {
       page.on("popup", (popup) => {
         const child = this.adopt(popup, life);
         child.owner = tab.owner;
-        void child.session
-          .then(protectAccountTab)
-          .catch(() => popup.close().catch(() => undefined));
+        void this.protect(child).catch(() => popup.close().catch(() => undefined));
       });
     }
     if (url.startsWith(BEHIND_MARKER)) {
@@ -845,6 +843,13 @@ export class BrowserManager {
     await this.screens?.downloads.printed(tab, name, file);
   }
 
+  private async protect(tab: Tab) {
+    const browser = tab.page.context().browser();
+    const session = await tab.session;
+    await session.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+    await protectAccountTab(session, browser !== null && ownerDisplays.has(browser));
+  }
+
   private async openBehind(context: BrowserContext, owner: string, name: BrowserName) {
     const life = this.lives[name];
     life.checkWindow();
@@ -890,7 +895,7 @@ export class BrowserManager {
           });
           if (life.windowId !== windowId)
             throw new ToolError("The tab did not open in the agents' window.");
-          await protectAccountTab(await tab.session);
+          await this.protect(tab);
         } catch (cause) {
           await tab.page.close().catch(() => undefined);
           throw cause;

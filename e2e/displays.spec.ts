@@ -46,16 +46,29 @@ function cookieIn(file: string) {
   return readFileSync(file).subarray(-16);
 }
 
+function environmentOf(pid: string) {
+  try {
+    const env = readFileSync(`/proc/${pid}/environ`, "utf8").split("\0");
+    return env.some((line) => line.startsWith("DISPLAY=")) ? env : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function startedBy(pid: string) {
+  return readFileSync(`/proc/${pid}/task/${pid}/children`, "utf8").split(" ").filter(Boolean);
+}
+
 function chromeOf(profileDir: string) {
   for (const pid of readdirSync("/proc").filter((name) => /^\d+$/.test(name)))
     try {
-      const args = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
+      const args = readFileSync(`/proc/${pid}/cmdline`, "utf8").split(/[\0 ]/);
       if (
         !args.includes("--user-data-dir=" + profileDir) ||
         args.some((a) => a.startsWith("--type="))
       )
         continue;
-      const env = readFileSync(`/proc/${pid}/environ`, "utf8").split("\0");
+      const env = environmentOf(pid) ?? startedBy(pid).map(environmentOf).find(Boolean) ?? [];
       const read = (key: string) =>
         env.find((line) => line.startsWith(key + "="))?.slice(key.length + 1);
       return { display: read("DISPLAY") ?? "", authority: read("XAUTHORITY") };
@@ -188,7 +201,7 @@ async function killedPounce(harness: McpHarness, code: string, PATH = process.en
       "-e",
       `const { BrowserManager } = await import("${PACKAGE_DIR}/src/browser/manager.ts");
        const { loadConfig } = await import("${PACKAGE_DIR}/src/config/config.ts");
-       const { hyprlandWindow } = await import("${PACKAGE_DIR}/src/browser/foreground.ts");
+       const { hyprlandWindow } = await import("${PACKAGE_DIR}/src/browser/hyprland.ts");
        const manager = new BrowserManager(loadConfig(process.env));
        process.stdout.write(String(await (async () => { ${code} })()));
        setInterval(() => undefined, 1000);`,

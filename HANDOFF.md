@@ -1,8 +1,9 @@
 # Handoff
 
 State of `feat/turp`, on top of `main` (`6ba1e89`): two browsers instead of one, and a socket through which a program shows
-the tabs of the agents to their owner and lets them take part. Made for Turp, usable by any program. It is not in use yet:
-the service that runs on the owner's machine is an older state, and the switch below waits for the owner's word.
+the tabs of the agents to their owner and lets them take part. Made for Turp, usable by any program. The switch below is done:
+the owner's service runs `580972a` since 2027-01-01. What came after it waits for
+[the next state](#bringing-in-a-later-state).
 
 What it does and how to talk to it is in [docs/screens-socket.md](docs/screens-socket.md), settings and folders in
 [docs/configuration.md](docs/configuration.md), the layout of the code and how to test it in
@@ -26,9 +27,36 @@ The 28 tools of before are there with their names, and take what they took; `clo
   long as it needs. In a tab of the agents' browser, which the owner cannot see, it fails at once without a notification and
   names the way: open the address with `browser: "owner"` and hand off there, or ask in the conversation.
 
+## Bringing in a later state
+
+`580972a` starts the owner's Chrome without their extensions and `chrome-flags.conf`, and lets their own windows float on a
+hidden workspace in Hyprland. The state after it repairs both, and keeps the live picture close behind the owner's input and in the
+size of its page. The settings of the service and the data folder stay as they are. Names as in
+the switch below.
+
+**What closes meanwhile:** the whole Chrome of the owner that pounce runs, with every tab and window, and the agents'
+browser with every agent's tab. Running downloads are cancelled, unsent forms are lost, `handoff` and running scripts end. Sign-ins, history
+and finished files stay. So first finish downloads and note or bookmark the tabs still needed: pounce does not open them again,
+but they are in the history. It takes a few seconds.
+
+1. Make `TREE.new` as in step 2 of the switch, with `config.json`, and `ask-adapter.mjs` where it exists. Nothing closes yet.
+2. Change over, in a terminal and not through an agent that works in pounce:
+   ```sh
+   systemctl --user stop UNIT
+   mv TREE TREE.580972a && mv TREE.new TREE
+   systemctl --user start UNIT
+   ```
+3. Look: `pounce open https://example.com` opens a tiled, focused window on the present workspace; `chrome://extensions`
+   has the owner's extensions; `chrome://version` has the flags of `chrome-flags.conf`, and neither `--disable-extensions`
+   nor `--class`; `navigate` with `browser: "owner"` leaves the desktop as it was.
+4. Agents connect anew. On a fault stop the unit, swap the two folders back and start it.
+
+Google Chrome itself ignores `--load-extension` ("not allowed in Google Chrome"), however it is started. An extension
+named there runs only when a policy installs it or it was loaded with "Load unpacked" in developer mode.
+
 ## The switch
 
-One operation, on the owner's word. **It closes every tab of that Chrome**, those of other agents too, so nobody should be at
+Done on the owner's machine on 2027-01-01; kept for another one. One operation, on the owner's word. **It closes every tab of that Chrome**, those of other agents too, so nobody should be at
 work in it. Names below: `TREE` is the folder the service runs in, `DATA` its `WEB_AGENT_DAEMON_DATA_DIR`, `UNIT` the name of
 the service (`systemctl --user cat <unit>` shows all three), `REPO` a clone with this branch.
 
@@ -102,7 +130,8 @@ repairs (scripts and frames in the owner's browser, display cookies, hanging pag
 windows, of both browsers, of questions and of private tabs passed again with that engine, 282 tests, 3 skipped. The whole suite ran again in
 parts with the default engine after downloads in the owner's browser were left to Chrome and its end went back to
 `context.close()`: 2778 passed, 8 skipped, and 3 failed that passed when repeated. The specs of downloads, of the end of the
-owner's browser and of `console` passed with `playwright` too.
+owner's browser and of `console` passed with `playwright` too. After the owner's Chrome was started like an ordinary one, the unit tests and
+the specs that use that browser or the screens ran again with the default engine, all passed; the rest was not repeated.
 
 The specs of `main`, unchanged, against this code: 1376 pass and 191 fail, each through one of the differences listed above; the
 same specs in this branch are changed for exactly those. The switch and the way back were rehearsed with a stand-in service and
@@ -125,8 +154,8 @@ one case looked at, the capture inside a tab with cookies of its own did not sta
 ## How things are built
 
 - **Two browsers** (`src/browser/manager.ts`, `src/browser/launch.ts`). The agents' browser has an Xvfb display of 1920 × 1080
-  without a window manager; the owner's one stands on a silent Hyprland workspace or a hidden X11 display until the owner
-  opens something. The cookies of both displays, and the names of what a killed pounce would leave behind, are files in
+  without a window manager. In the owner's one the agents' window stands on a silent Hyprland workspace (`src/browser/hyprland.ts`) or
+  behind the X11 display filter, and the windows the owner opens are ordinary ones. The cookies of both displays, and the names of what a killed pounce would leave behind, are files in
   `DATA/displays` (`src/browser/displays.ts`); the next start of the browser clears them. Every tab of an agent in the shared cookies has a window of its job, and local cookies have a window of
   their own.
 - **Pages of the agents' browser are composed in memory** (`--disable-gpu-compositing`, `src/browser/launch.ts`). On Xvfb a
@@ -160,7 +189,8 @@ one case looked at, the capture inside a tab with cookies of its own did not sta
   With the last window the browser waits for a running download, but not for one resumed after it broke. When pounce stops, or
   ends this Chrome in any other way, a running download is cancelled; finished files stay. The end goes through `context.close()`,
   because Chrome ended by a signal loses the sign-ins, cookies and history of the last half minute; the service needs
-  `KillMode=mixed` for it. On X11 a crash of pounce ends Chrome with it, and they are lost there too; on Wayland it stays.
+  `KillMode=mixed` for it. When every process of Chrome gets the signal at once, it takes about 5 s to end, because its wrapper's
+  helpers end before it. On X11 a crash of pounce ends Chrome with it, and they are lost there too; on Wayland it stays.
 - **Several files at once.** After one automatic download in a page, Chrome may hold back the next ones until the owner allows
   them ("download all" buttons, frames, scripts). It sends no event for a held file, so an agent hears only of the first. Each
   click of its own brings its file. Chrome also asks the owner before it keeps an insecure or dangerous file.
@@ -172,6 +202,13 @@ one case looked at, the capture inside a tab with cookies of its own did not sta
 - **Whose a download is** says its frame, the opener or the link that was pressed (`src/browser/target-families.ts`), not a page,
   because a tab that turns into a download never becomes one. When that is not known, nobody is told.
 - **Scripts.** `run_script` runs each script, foreground or background, in its own worker thread (src/script/worker.ts); src/script/host.ts is the main-thread side and src/script/wire.ts the shared message and value encoding. Calls on browser objects block the worker on an `Atomics.wait` while the main thread runs them on the real Playwright object, so synchronous methods (locator chains, `url()`, `on()`) stay synchronous; a call that returns a promise answers with a pending id that is settled by a later message. Class instances come back as handles (released when the worker's proxy is collected, counted so a handle sent again in flight survives), plain data as structured-clone copies, and functions the script passes become callbacks the main thread invokes in the worker (functions given to `evaluate`, `$eval`, `addInitScript` and `waitForFunction` are sent as source). On timeout or cancel the host aborts the script's `signal`, waits up to 200 ms for its listeners, then terminates the worker and removes what the script registered.
+
+- **What still differs in the owner's Chrome from one they start themselves.** One hidden window of the agents is there, and Chrome ends
+  with pounce's service. `LC_ALL` is `C.UTF-8` so that file names are read right, while `LANGUAGE` keeps the
+  language. `--password-store` is pounce's setting, `--no-first-run` keeps the welcome dialog of a new profile away, and every document request
+  passes the address check. The console and passkey scripts are in all pages, and a page can find them.
+  Pages are driven through the protocol pipe, which a site may notice. `--hide-crash-restore-bubble`, `--test-type` and
+  `--no-default-browser-check` are no longer added; without the sandbox `--test-type` still is.
 
 ## Deferred, with reasons
 

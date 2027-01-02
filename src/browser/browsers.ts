@@ -114,7 +114,7 @@ export function stopPopupDocument() {
   }
 }
 
-function protectAccountPage() {
+function protectAccountPage(oneWindow: boolean) {
   Object.defineProperty(window, "pounceAccountPage", { value: true });
   if (window === window.top && /^(blob|file|data):$/.test(location.protocol)) {
     window.stop();
@@ -128,15 +128,27 @@ function protectAccountPage() {
     return address !== null && (address.href === "about:blank" || protocols.has(address.protocol));
   }
   const open = window.open;
-  window.open = (url, target, features) =>
-    allowed(url) ? open.call(window, url, target, features) : null;
+  window.open = (url, target, features) => {
+    const kept = oneWindow
+      ? features
+          ?.split(/[\s,]+/)
+          .filter((feature) => /^(noopener|noreferrer)(=|$)/i.test(feature))
+          .join(",")
+      : features;
+    return allowed(url) ? open.call(window, url, target, kept) : null;
+  };
   window.addEventListener(
     "click",
     (event) => {
       const link = event
         .composedPath()
         .find((entry): entry is HTMLAnchorElement => entry instanceof HTMLAnchorElement);
-      if (link && !link.hasAttribute("download") && !allowed(link.href)) event.preventDefault();
+      if (!link || link.hasAttribute("download")) return;
+      if (!allowed(link.href)) event.preventDefault();
+      else if (oneWindow && event.shiftKey && link.href) {
+        event.preventDefault();
+        setTimeout(() => open.call(window, link.href, "_blank", "noopener"));
+      }
     },
     true,
   );
@@ -145,9 +157,9 @@ function protectAccountPage() {
     window.addEventListener(type, (event) => event.preventDefault(), true);
 }
 
-export async function protectAccountTab(session: CDPSession) {
+export async function protectAccountTab(session: CDPSession, oneWindow: boolean) {
   await session.send("Page.addScriptToEvaluateOnNewDocument", {
-    source: "(" + protectAccountPage.toString() + ")()",
+    source: "(" + protectAccountPage.toString() + ")(" + oneWindow + ")",
     runImmediately: true,
   });
 }

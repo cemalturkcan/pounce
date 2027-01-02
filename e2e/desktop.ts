@@ -2,7 +2,13 @@ import { randomInt } from "node:crypto";
 import { existsSync } from "node:fs";
 import { repeatUntil } from "../src/shared/async.ts";
 
-const NAMES = ["DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE"];
+const NAMES = [
+  "DISPLAY",
+  "XAUTHORITY",
+  "WAYLAND_DISPLAY",
+  "HYPRLAND_INSTANCE_SIGNATURE",
+  "DBUS_SESSION_BUS_ADDRESS",
+];
 
 export async function ownDesktop() {
   const number = randomInt(60_000, 65_000);
@@ -17,6 +23,7 @@ export async function ownDesktop() {
   const before = NAMES.map((name) => [name, process.env[name]] as const);
   for (const name of NAMES) delete process.env[name];
   process.env.DISPLAY = `:${number}`;
+  process.env.DBUS_SESSION_BUS_ADDRESS = "disabled:";
   return {
     screen: { number, cookie: Buffer.alloc(16) },
     async close() {

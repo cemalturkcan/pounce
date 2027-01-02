@@ -44,6 +44,8 @@ async function checkWindows(signature: string) {
   const ctl = (name: string) => command("hyprctl", "-i", signature, "-j", name);
   const window = z.object({
     class: z.string(),
+    title: z.string(),
+    floating: z.boolean(),
     xwayland: z.boolean(),
     workspace: z.object({ name: z.string() }),
   });
@@ -82,7 +84,7 @@ async function checkWindows(signature: string) {
       await context.route(account + "**", (route) =>
         route.fulfill({
           contentType: "text/html",
-          body: "<h1>Account</h1><button onclick=\"window.open('/login','signin','width=360,height=240')\">Sign in</button>",
+          body: "<h1>Account</h1><button onclick=\"window.open('/login','signin','width=360,height=240')\">Sign in</button><button id=framed onclick=\"frames[0].open('/framed','framed','width=360,height=240')\">Framed</button><iframe></iframe>",
         }),
       );
       const tab = await manager.openTab("job", "owner");
@@ -101,14 +103,15 @@ async function checkWindows(signature: string) {
           tab.page.waitForEvent("popup"),
           tab.page.click("button"),
         ]);
-        const listed = await waitFor(() => {
-          const windows = clients();
-          return windows.length === 3 ? windows : undefined;
-        });
-        const chrome = listed.filter((item) => item.class !== "sentinel");
+        assert.equal(await popup.evaluate(() => opener !== null), true);
+        const chrome = clients().filter((item) => item.class !== "sentinel");
+        assert.equal(chrome.length, 1);
         assert(
           chrome.every(
-            (item) => !item.xwayland && item.workspace.name.startsWith("special:pounce-"),
+            (item) =>
+              !item.xwayland &&
+              item.class === "google-chrome" &&
+              item.workspace.name.startsWith("special:pounce-"),
           ),
         );
         focused();
@@ -130,9 +133,51 @@ async function checkWindows(signature: string) {
       const silent = agents();
       assert(silent?.startsWith("special:pounce-"));
       const title = await tab.page.title();
+      const starts = (...args: string[]) =>
+        command(
+          "google-chrome-stable",
+          "--user-data-dir=" + loadConfig(process.env).profileDir,
+          ...args,
+        );
+      const owners = () =>
+        clients().filter(
+          (item) => item.class === "google-chrome" && !item.workspace.name.startsWith("special:"),
+        );
+      const working = manager.beginAction(tab, "click", "job");
+      starts("--new-window", "about:blank");
+      await waitFor(() => (owners().length === 1 ? true : undefined));
+      working();
+      assert.deepEqual(
+        owners().map(({ floating, workspace }) => ({ floating, workspace: workspace.name })),
+        [{ floating: false, workspace: "1" }],
+      );
+      await waitFor(() => (active() === "google-chrome" ? true : undefined));
+      const own = context.pages().filter((page) => !manager.tabOf(page));
+      await own.at(-1)?.close();
+      await waitFor(() => (active() === "sentinel" ? true : undefined));
+      await tab.page.evaluate(() => {
+        const link = document.createElement("a");
+        link.href = "/stray";
+        link.textContent = "Stray";
+        document.body.append(link);
+      });
+      const [page] = await Promise.all([
+        context.waitForEvent("page", (found) => found.url().endsWith("/stray")),
+        tab.page.click("a", { modifiers: ["Shift"] }),
+      ]);
+      assert.equal(clients().length, 2);
+      focused();
+      await page.close();
+      const [fromFrame] = await Promise.all([
+        tab.page.waitForEvent("popup"),
+        tab.page.click("#framed"),
+      ]);
+      assert.equal(clients().length, 2);
+      focused();
+      await fromFrame.close();
       const lent = async () => {
         await lendWindow(tab.page);
-        await waitFor(() => (active()?.startsWith("pounce-") ? true : undefined));
+        await waitFor(() => (active() === "google-chrome" ? true : undefined));
         assert(!agents()?.startsWith("special:"));
         assert.equal(await tab.page.title(), title);
       };
@@ -151,11 +196,13 @@ async function checkWindows(signature: string) {
       try {
         peer.send({ kind: "owner_open", address: account, id: 1 });
         assert.equal((await peer.done(1)).kind, "done");
-        await waitFor(() => (active()?.startsWith("pounce-") ? true : undefined));
+        await waitFor(() => (active() === "google-chrome" ? true : undefined));
         assert(
           clients().some(
             (item) =>
-              item.class.startsWith("pounce-") && !item.workspace.name.startsWith("special:"),
+              item.class === "google-chrome" &&
+              !item.floating &&
+              !item.workspace.name.startsWith("special:"),
           ),
         );
       } finally {
@@ -191,7 +238,7 @@ await Bun.write(
   "/tmp/hyprland.lua",
   'hl.monitor({output="",mode="1440x900@60",position="auto",scale=' +
     scale +
-    "})\nhl.config({animations={enabled=false}, xwayland={enabled=false}})\n",
+    "})\nhl.config({animations={enabled=false}, xwayland={enabled=false}, misc={focus_on_activate=true}})\n",
 );
 const parent = start(["/tmp/parent"], {
   ...process.env,
